@@ -1,6 +1,6 @@
 {
   "name": "web-ai-tools",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "One Mira plugin for Muse, Gemini and ChatGPT (including Dot) web tools. Includes three MCP servers, a complete usage & Chrome-extension installer page, and three optional Chrome extensions users install only when needed.",
   "extensions": {
     "pro.mira": {
@@ -10,11 +10,11 @@
       "descriptionZh": "让 Mira 一句话调用 Muse、Gemini 和 ChatGPT 网页版：支持继续追问、会话列表和上传文件；按需安装三个 Chrome 扩展，安装与使用说明都在插件页里。",
       "category": "agents",
       "permissions": [],
+      "net": [
+        "github.com"
+      ],
       "functions": {
         "entry": "pro.mira/functions.js",
-        "net": [
-          "github.com"
-        ],
         "timeoutSec": 10
       },
       "contributes": {
