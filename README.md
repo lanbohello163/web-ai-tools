@@ -24,9 +24,9 @@ lanbohello163/web-ai-tools
 
 三个 Chrome 扩展是独立的，只需要安装你会用到的平台。Mira 插件详情/设置中有 **「安装 Chrome 扩展」** 页面，里面有三个下载按钮和步骤；也可以直接从这里下载：
 
-- [Muse 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.0/muse-extension.zip)
-- [Gemini 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.0/gemini-extension.zip)
-- [ChatGPT 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.0/chatgpt-extension.zip)
+- [Muse 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.1/muse-extension.zip)
+- [Gemini 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.1/gemini-extension.zip)
+- [ChatGPT 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.1/chatgpt-extension.zip)
 
 安装步骤：
 

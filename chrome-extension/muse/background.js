@@ -605,7 +605,7 @@ function isRetryableTabError(errorText) {
   );
 }
 
-async function dispatchAcrossMuseTabs(sessionId, payload) {
+async function dispatchAcrossMuseTabs(sessionId, payload, activate = false) {
   const ranked = await rankMuseTabs(sessionId);
   if (!ranked.length) {
     return {
@@ -616,6 +616,13 @@ async function dispatchAcrossMuseTabs(sessionId, payload) {
 
   let lastResult = { tab: ranked[0], resp: { ok: false, error: "No open Meta Muse tab found" } };
   for (const tab of ranked) {
+    if (activate) {
+      try {
+        await chrome.tabs.update(tab.id, { active: true });
+      } catch {
+        // ignore tab activation failure; sending can still work
+      }
+    }
     const resp = await sendTabCommand(tab.id, payload);
     lastResult = { tab, resp };
     if (resp?.ok) {
@@ -868,7 +875,7 @@ async function executeDownstreamCommand(cmd) {
         await waitForTabComplete(tab.id);
         resp = await sendTabCommand(tab.id, { ...startPayload, freshTab: true });
       } else {
-        const res = await dispatchAcrossMuseTabs(cmd.session_id, startPayload);
+        const res = await dispatchAcrossMuseTabs(cmd.session_id, startPayload, true);
         tab = res.tab;
         resp = res.resp;
       }
@@ -902,7 +909,7 @@ async function executeDownstreamCommand(cmd) {
         text: cmd.text || "",
         title: cmd.title || "",
         attachments: Array.isArray(cmd.attachments) ? cmd.attachments : [],
-      });
+      }, action === "send_message");
 
       if (!tab) {
         return {
