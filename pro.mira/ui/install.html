@@ -3,75 +3,149 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Web AI Tools · 安装 Chrome 扩展</title>
+<title>Web AI Tools · 使用说明与 Chrome 扩展</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 22px; background: var(--background, #fff); color: var(--foreground, #111); font: 14px/1.65 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); }
-  .wrap { max-width: 860px; margin: 0 auto; }
-  h1 { font-size: 22px; margin: 0 0 6px; }
-  h2 { font-size: 16px; margin: 26px 0 8px; }
-  p { margin: 8px 0; color: var(--muted-foreground, #555); }
-  .note { padding: 12px 14px; border: 1px solid var(--border, #d9d9d9); border-radius: 12px; background: var(--card, #f7f7f7); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 12px; }
-  .card { border: 1px solid var(--border, #d9d9d9); border-radius: 14px; padding: 14px; background: var(--card, #fafafa); display: flex; flex-direction: column; gap: 8px; }
-  .card h3 { margin: 0; font-size: 15px; }
-  .card .site { font-size: 12px; color: var(--muted-foreground, #666); }
+  body { margin: 0; padding: 22px 18px 40px; background: var(--background, #fff); color: var(--foreground, #111); font: 14px/1.7 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); }
+  .wrap { max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 23px; margin: 0 0 6px; }
+  h2 { font-size: 17px; margin: 28px 0 8px; }
+  h3 { font-size: 14px; margin: 0 0 2px; }
+  p { margin: 7px 0; color: var(--muted-foreground, #555); }
+  .lead { font-size: 14px; }
+  .note { padding: 12px 14px; border: 1px solid var(--border, #d9d9d9); border-radius: 12px; background: var(--card, #f7f7f7); margin: 10px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 12px; margin-top: 10px; }
+  .card { border: 1px solid var(--border, #d9d9d9); border-radius: 14px; padding: 14px; background: var(--card, #fafafa); display: flex; flex-direction: column; gap: 7px; }
+  .site { font-size: 12px; color: var(--muted-foreground, #666); }
   .card p { flex: 1; margin: 0; font-size: 13px; }
   button { border: 0; border-radius: 9px; padding: 9px 12px; background: var(--primary, #2f6fed); color: var(--primary-foreground, #fff); cursor: pointer; font-weight: 600; font-size: 13px; }
-  button.secondary { background: transparent; color: var(--foreground, #111); border: 1px solid var(--border, #aaa); }
   button:hover { filter: brightness(1.06); }
   a { color: var(--primary, #2f6fed); }
-  ol { margin: 8px 0; padding-left: 22px; color: var(--muted-foreground, #444); }
+  ol, ul { margin: 7px 0; padding-left: 22px; color: var(--muted-foreground, #444); }
   li { margin: 4px 0; }
   code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; background: color-mix(in srgb, var(--card, #eee) 80%, transparent); padding: 1px 5px; border-radius: 5px; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; }
+  th, td { border: 1px solid var(--border, #ddd); padding: 7px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--card, #f4f4f4); font-weight: 600; }
   .status { min-height: 20px; color: var(--muted-foreground, #666); font-size: 12px; margin-top: 8px; }
   .small { font-size: 12px; }
+  .pill { display: inline-block; border: 1px solid var(--border, #ccc); border-radius: 999px; padding: 1px 8px; font-size: 12px; margin-right: 4px; }
+  details { border: 1px solid var(--border, #ddd); border-radius: 10px; padding: 8px 12px; margin: 8px 0; background: var(--card, #fafafa); }
+  summary { cursor: pointer; font-weight: 600; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>安装 Chrome 扩展</h1>
-  <p>这个 Mira 插件已经包含 Muse、Gemini、ChatGPT 三个 MCP 服务。Chrome 扩展需要单独安装：<strong>只需要装你会用到的平台</strong>，不用的可以不装。</p>
-  <div class="note">安装完扩展后，在 Chrome 的 <code>chrome://extensions</code> 中确认扩展已启用。三个扩展各自独立，名称以 <strong>Web Tool Bridge</strong> 结尾。</div>
+  <h1>Web AI Tools · 使用说明与 Chrome 扩展</h1>
+  <p class="lead">这个 Mira 插件把 <strong>Muse、Gemini、ChatGPT（含 Dot）</strong> 作为工具交给现有助手使用。助手还是用它自己的模型来做规划、改文件和调用其他工具；需要网页版 AI 时，它会在后台把问题发给已登录的网页并取回回复。三个 Chrome 扩展各自独立，<strong>只安装你会用到的平台</strong>。</p>
 
+  <h2>三步开始</h2>
+  <ol>
+    <li><strong>新开一个助手会话</strong>（插件是在安装/更新后才加载工具的）。</li>
+    <li>在 Mira 的插件/MCP 列表中确认 <code>muse-web</code>、<code>gemini-web</code>、<code>chatgpt-web</code> 至少打开了你要用的那个。</li>
+    <li>直接在对话里点名，例如：“<strong>用 Gemini 查一下……，给我结论和来源。</strong>” 助手会自动调用对应的 <code>*_ask</code> 工具。</li>
+  </ol>
+  <div class="note">Chrome 需要保持运行，并已登录对应网站；该平台至少有一个标签页。用 ChatGPT Dot 时请先打开 Dot 会话页面。首次使用前，按下方「安装 Chrome 扩展」装上要用的扩展。</div>
+
+  <h2>可用的工具</h2>
+  <table>
+    <thead><tr><th>平台</th><th>MCP 服务</th><th>助手工具</th><th>适合说</th></tr></thead>
+    <tbody>
+      <tr><td>Muse</td><td><code>muse-web</code></td><td><code>muse_ask / muse_reply / muse_sessions / muse_status</code></td><td>“用 Muse 研究一下……”</td></tr>
+      <tr><td>Gemini</td><td><code>gemini-web</code></td><td><code>gemini_ask / gemini_reply / gemini_sessions / gemini_status</code></td><td>“用 Gemini 查一下……”</td></tr>
+      <tr><td>ChatGPT / Dot</td><td><code>chatgpt-web</code></td><td><code>chatgpt_ask / chatgpt_reply / chatgpt_sessions / chatgpt_status</code></td><td>“问 ChatGPT……”</td></tr>
+    </tbody>
+  </table>
+  <p class="small">部分 agent 会把工具显示成 <code>mcp__gemini-web__gemini_ask</code> 这样的形式。若助手忘了调用，可以直接说：“调用 gemini_ask / chatgpt_ask / muse_ask 来回答这个问题。”</p>
+
+  <h2>可以直接复制的示例</h2>
+  <ul>
+    <li>“用 Gemini 查一下最近关于「……」，给我结论和来源。”</li>
+    <li>“用 ChatGPT 新开一个对话，帮我写一份……，先给提纲，我确认后再写正文。”</li>
+    <li>“先让 Gemini 和 ChatGPT 各自回答这个问题，再让它们互相挑错，最后由你汇总。”</li>
+    <li>“在标题为‘……’的 Gemini 会话里继续问：……”</li>
+    <li>“用 Muse 对下面这段结论挑错，只看逻辑和事实，不要改写：……”</li>
+    <li>“用 Gemini 分析这个文件：<code>C:\path\report.pdf</code>，给我总结要点。”</li>
+  </ul>
+
+  <h2>传文件（files）</h2>
+  <p><code>*_ask</code> 支持 <code>files</code> 参数：本地文件的绝对路径数组。插件会读取文件，并通过 Chrome 页面适配器上传到对应网页后发送问题。</p>
+  <ul>
+    <li>一次最多 <strong>5 个文件</strong>，单文件及总计不超过 <strong>8 MB</strong>。</li>
+    <li>支持图片、PDF、Word / Excel / PPT、文本、代码等常见格式；网页是否接受某种格式以各网站为准。</li>
+    <li>超过限制：在 Chrome 的对应网页输入框里手动附加文件，再用文字追问。</li>
+  </ul>
+
+  <h2>回复慢 / pending</h2>
+  <p>如果回复在等待时间内还没生成完，<code>*_ask</code> 会返回 <strong>pending</strong> 和 <code>session_id</code>。这是正常情况：</p>
+  <ol>
+    <li><strong>不要重发同一个问题</strong>。</li>
+    <li>对助手说：“继续取回结果。” 它应调用对应的 <code>*_reply</code> 并带上那个 <code>session_id</code>。</li>
+    <li>如果页面在后台或桌面锁屏，回复可能延迟；让对应标签页可见并解锁即可。</li>
+  </ol>
+  <p class="small">不指定 <code>session_id</code> 时默认用当前或最合适的网页会话；说“新开一个对话”会使用 <code>new_chat=true</code>。想继续旧对话，给出会话标题或用 <code>*_sessions</code> 找到 <code>session_id</code>。</p>
+
+  <h2>ChatGPT Dot</h2>
+  <ul>
+    <li>Dot 共用 <strong>ChatGPT Web Tool</strong> 插件，不需要额外插件。</li>
+    <li>先打开 Dot 会话页面（地址形如 <code>chatgpt.com/dots/&lt;id&gt;</code>），然后说“用当前这个 ChatGPT Dot 会话问……”。</li>
+    <li>用 <code>chatgpt_sessions</code> 可以找到 URL 含 <code>/dots/</code> 的 <code>session_id</code>。</li>
+    <li><strong>不要用 <code>new_chat=true</code> 来进 Dot</strong>：那会新建普通 ChatGPT 对话。</li>
+  </ul>
+
+  <h2>安装 Chrome 扩展（按需）</h2>
+  <p>三个扩展各自独立，只需要装会用到的。点击按钮下载对应 ZIP，解压目录里应直接能看到 <code>manifest.json</code>。</p>
   <div class="grid">
     <div class="card">
       <h3>Muse Web Tool Bridge</h3>
       <div class="site">muse.ai</div>
-      <p>让助手调用 Meta Muse 网页版，适合研究、问答和写作。</p>
-      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.2/muse-extension.zip">下载 Muse 扩展 ZIP</button>
+      <p>调用 Meta Muse 网页版，适合研究、问答和写作。</p>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.3/muse-extension.zip">下载 Muse 扩展 ZIP</button>
     </div>
     <div class="card">
       <h3>Gemini Web Tool Bridge</h3>
       <div class="site">gemini.google.com</div>
-      <p>让助手调用 Google Gemini 网页版；支持上传本地文件。</p>
-      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.2/gemini-extension.zip">下载 Gemini 扩展 ZIP</button>
+      <p>调用 Google Gemini 网页版；支持上传本地文件。</p>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.3/gemini-extension.zip">下载 Gemini 扩展 ZIP</button>
     </div>
     <div class="card">
       <h3>ChatGPT Web Tool Bridge</h3>
       <div class="site">chatgpt.com（含 Dot）</div>
-      <p>让助手调用 ChatGPT 和 ChatGPT Dot；支持上传本地文件。</p>
-      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.2/chatgpt-extension.zip">下载 ChatGPT 扩展 ZIP</button>
+      <p>调用 ChatGPT 和 ChatGPT Dot；支持上传本地文件。</p>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.3/chatgpt-extension.zip">下载 ChatGPT 扩展 ZIP</button>
     </div>
   </div>
-
-  <h2>安装步骤</h2>
+  <h3 style="margin-top:16px">加载步骤</h3>
   <ol>
-    <li>点上面的按钮下载需要的扩展 ZIP，并解压到一个固定目录。</li>
+    <li>下载需要的扩展 ZIP，解压到一个固定目录。</li>
     <li>打开 Chrome 的 <code>chrome://extensions</code>，打开右上角「开发者模式」。</li>
     <li>点「加载已解压的扩展程序」，选择解压后的目录（该目录里应直接看到 <code>manifest.json</code>）。</li>
-    <li>确认扩展启用，并打开或刷新对应的网站标签页，例如 <code>gemini.google.com</code> 或 <code>chatgpt.com</code>。</li>
-    <li>新开一个启用了 Web AI Tools 插件的助手会话，让助手调用 <code>muse_status</code> / <code>gemini_status</code> / <code>chatgpt_status</code> 检查连接。</li>
+    <li>确认扩展启用，并打开或刷新对应的网站标签页（如 <code>gemini.google.com</code>、<code>chatgpt.com</code>、<code>muse.ai</code>）。</li>
+    <li>新开一个助手会话，调用对应的 <code>*_status</code> 检查连接。</li>
   </ol>
-
-  <div class="note small">
-    更新扩展时，重新下载最新 ZIP、覆盖解压目录，然后在 <code>chrome://extensions</code> 点该扩展的刷新按钮。
-    也可以直接查看 <a href="https://github.com/lanbohello163/web-ai-tools/releases/tag/v0.2.2" target="_blank" rel="noreferrer">GitHub Release 页面</a>。
-  </div>
-
-  <p class="small">如果只需要某个平台，可在 Mira 的插件/MCP 列表中把另外两个 MCP 服务关掉；这不影响三个扩展各自独立安装。需要更大文件（超过 8 MB）时，请直接在对应网页的输入框里手动附加。</p>
   <div id="status" class="status"></div>
+  <p class="small">更新扩展时，重新下载最新 ZIP、覆盖解压目录，然后在 <code>chrome://extensions</code> 点该扩展的刷新按钮。也可以直接查看 <a href="https://github.com/lanbohello163/web-ai-tools/releases/tag/v0.2.3" target="_blank" rel="noreferrer">GitHub Release 页面</a>。</p>
+
+  <h2>连接不上怎么排查</h2>
+  <table>
+    <thead><tr><th>现象</th><th>处理</th></tr></thead>
+    <tbody>
+      <tr><td>助手说没有对应工具</td><td>确认插件已启用并<strong>新开一个助手会话</strong>；旧会话可能是在安装前启动的。</td></tr>
+      <tr><td>工具报“扩展尚未连接”</td><td>打开或刷新对应网站标签页；点 Chrome 里对应扩展图标，看弹窗是否显示 Connected，必要时点 Reconnect / Test Connection。</td></tr>
+      <tr><td>一直停在等待中</td><td>让助手用 <code>*_reply</code> 按返回的 <code>session_id</code> 继续等，不要重发；确认标签页未关闭、登录未过期。</td></tr>
+      <tr><td>验证码 / 登录失效 / 限流</td><td>在 Chrome 里手动完成登录或验证后重试。</td></tr>
+      <tr><td>Muse 发消息后没自动回复</td><td>Muse 发送时会自动激活目标标签页；若仍等待，用 <code>muse_reply</code> 取回。扩展更新后请按上方方法刷新。</td></tr>
+    </tbody>
+  </table>
+
+  <h2>边界与提醒</h2>
+  <ul>
+    <li>这是网页 AI 工具，不是模型 provider：网页版 AI 不能反过来调用助手的文件、命令或 MCP 工具。</li>
+    <li>依赖浏览器登录态和网页界面；网站改版、登录失效、验证码、限流、后台标签页冻结都可能让回复变慢或失败。</li>
+    <li>回复会消耗对应网站账号自己的额度，遵守各网站规则。不要把不愿交给该网站处理的敏感内容发给它。</li>
+    <li>三个桥接只监听本机 <code>127.0.0.1</code>，端口分别是 17899、17900、17901。</li>
+  </ul>
 </div>
 <script>
   document.querySelectorAll("button[data-url]").forEach(function (btn) {
