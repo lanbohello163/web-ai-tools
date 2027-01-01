@@ -481,6 +481,10 @@
     activeWatchTimer: null,
     reportedSidebarIds: new Set(),
     downloadedMediaUrls: new Set(),
+    baselineNodes: new WeakSet(),
+    baselineUrls: new Set(),
+    baselineAt: 0,
+    turnPromptText: "",
   };
 
   function currentSnapshot() {
@@ -597,6 +601,8 @@
     // Detect turn start: transition into streaming
     if (streaming && !state.streaming) {
       state.streaming = true;
+      if (!state.baselineAt || Date.now() - state.baselineAt > 10000) captureGeminiMediaBaseline();
+      if (!state.turnPromptText) state.turnPromptText = getLatestUserText() || "";
       state.lastWaitingLabel = null;
       state.lastUserTurnCount = userTurns.length;
       startActiveTurnWatcher(30000);
@@ -623,31 +629,7 @@
         state.sessionId = completedSessionId;
         const turnId = state.activeTurnId || nextTurnId();
         state.activeTurnId = null;
-        let turns = queryAllFirstMatching(SELECTORS.modelTurns);
-        let lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-        let replyText = lastTurn ? extractCleanModelText(lastTurn, 16000) : "";
-        let media = lastTurn ? await collectGeneratedMedia(lastTurn, true) : [];
-        // Brief settle wait if Gemini is finalizing an image-generation element
-        if (lastTurn && media.length === 0 && (!replyText || replyText.length < 40)) {
-          await delay(400);
-          turns = queryAllFirstMatching(SELECTORS.modelTurns);
-          lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-          if (lastTurn) {
-            replyText = extractCleanModelText(lastTurn, 16000) || replyText;
-            media = await collectGeneratedMedia(lastTurn, true);
-          }
-        }
-        const finalMessage = replyText || (media.length > 0 ? "(Generated media)" : undefined);
-        await emitEvent(
-          {
-            type: "session.turn.completed",
-            session_id: completedSessionId,
-            turn_id: turnId,
-            title,
-            ...(finalMessage ? { message: finalMessage } : {}),
-          },
-          media.length > 0 ? { media } : {},
-        );
+        void finishGeminiTurn({ completedSessionId, turnId, title });
       } else {
         await notifyBackground("gemini:state");
       }
@@ -665,21 +647,8 @@
         title,
         prompt: getLatestUserText() || undefined,
       });
-      const turns = queryAllFirstMatching(SELECTORS.modelTurns);
-      const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-      const replyText = lastTurn ? extractCleanModelText(lastTurn, 16000) : "";
-      const media = lastTurn ? await collectGeneratedMedia(lastTurn, true) : [];
-      const finalMessage = replyText || (media.length > 0 ? "(Generated media)" : undefined);
-      await emitEvent(
-        {
-          type: "session.turn.completed",
-          session_id: activeSessionId,
-          turn_id: turnId,
-          title,
-          ...(finalMessage ? { message: finalMessage } : {}),
-        },
-        media.length > 0 ? { media } : {},
-      );
+      if (!state.sessionId) state.sessionId = activeSessionId;
+      void finishGeminiTurn({ completedSessionId: activeSessionId, turnId, title });
       return;
     }
 
@@ -905,6 +874,352 @@
       });
     }
     return media;
+  }
+
+  // --- Turn settling, late media and baseline helpers ---
+  const GEMINI_LATE_NO_MEDIA_MS = 2500;
+  const GEMINI_LATE_MEDIA_MS = 10000;
+  let geminiLateWatch = null;
+  let geminiLateWatchTimer = null;
+
+  function geminiElementMediaKey(el) {
+    if (!el) return "";
+    if (el.tagName === "IMG") return el.currentSrc || el.src || "";
+    if (el.tagName === "VIDEO") {
+      const sourceEl = el.querySelector && el.querySelector("source[src]");
+      return el.currentSrc || el.src || (sourceEl && sourceEl.src) || "";
+    }
+    if (el.tagName === "A") return el.href || "";
+    return "";
+  }
+
+  function geminiBackgroundImageUrl(el) {
+    try {
+      const bg = getComputedStyle(el).backgroundImage || "";
+      const m = bg.match(/url\((?:"|')?(.*?)(?:"|')?\)/);
+      return m && m[1] ? m[1] : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function geminiIsUserElement(el) {
+    if (!el || !el.closest) return false;
+    return Boolean(
+      el.closest("user-query, [data-test-id='user-query'], .user-query-container, user-query-content"),
+    );
+  }
+
+  function captureGeminiMediaBaseline() {
+    state.baselineNodes = new WeakSet();
+    const urls = new Set();
+    for (const el of querySelectorAllDeep(document, "img, video, a[download]")) {
+      state.baselineNodes.add(el);
+      if (geminiIsUserElement(el)) continue;
+      const key = geminiElementMediaKey(el);
+      if (key) urls.add(key);
+    }
+    for (const el of querySelectorAllDeep(document, "*")) {
+      const bg = geminiBackgroundImageUrl(el);
+      if (bg) state.baselineNodes.add(el);
+      if (geminiIsUserElement(el)) continue;
+      if (bg && /^(?:https?:|blob:|data:)/i.test(bg)) urls.add(bg);
+    }
+    state.baselineUrls = urls;
+    state.baselineAt = Date.now();
+  }
+
+  function geminiNewMediaCount() {
+    let count = 0;
+    const baseline = state.baselineNodes || new WeakSet();
+    for (const el of querySelectorAllDeep(document, "img, video, a[download]")) {
+      if (baseline.has(el) || geminiIsUserElement(el)) continue;
+      if (el.closest && el.closest('[data-agenthud-bar="1"]')) continue;
+      const key = geminiElementMediaKey(el);
+      if (!key) continue;
+      if (state.baselineUrls && state.baselineUrls.has(key)) continue;
+      if (state.downloadedMediaUrls.has(key)) continue;
+      if (el.tagName === "IMG" && el.closest && el.closest("bard-avatar, .avatar, .user-avatar")) continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  function geminiLastModelTurn() {
+    const turns = queryAllFirstMatching(SELECTORS.modelTurns);
+    return turns.length ? turns[turns.length - 1] : null;
+  }
+
+  function geminiTurnSignature() {
+    const lastTurn = geminiLastModelTurn();
+    const text = lastTurn ? extractCleanModelText(lastTurn, 16000) : "";
+    let total = 0;
+    let loading = 0;
+    if (lastTurn) {
+      for (const img of querySelectorAllDeep(lastTurn, "img")) {
+        if (img.closest('[data-agenthud-bar="1"], bard-avatar, .avatar, .user-avatar, user-query')) continue;
+        const src = img.currentSrc || img.src || "";
+        if (!src) continue;
+        const rect = img.getBoundingClientRect();
+        const w = img.naturalWidth || img.width || rect.width || 0;
+        const h = img.naturalHeight || img.height || rect.height || 0;
+        if (w < 64 || (h > 0 && h < 64)) continue;
+        total += 1;
+        if (!img.complete || !img.naturalWidth) loading += 1;
+      }
+    }
+    return {
+      sig: `${text.length}:${text.slice(-80)}|${total}:${loading}|${geminiNewMediaCount()}`,
+      loading: loading + geminiNewMediaCount(),
+    };
+  }
+
+  async function settleGeminiOutput(maxWaitMs = 7000) {
+    const started = Date.now();
+    let lastSig = "";
+    let stableSince = 0;
+    let waited = false;
+    while (Date.now() - started < maxWaitMs) {
+      const { sig, loading } = geminiTurnSignature();
+      if (sig === lastSig) {
+        if (!stableSince) stableSince = Date.now();
+        if (loading === 0 && Date.now() - stableSince >= 700) break;
+      } else {
+        lastSig = sig;
+        stableSince = Date.now();
+      }
+      waited = true;
+      await delay(180);
+    }
+    if (waited) await delay(120);
+  }
+
+  async function collectGeminiNewDocumentMedia() {
+    const results = [];
+    const seen = new Set();
+    const skipEl = (el) =>
+      !el ||
+      (state.baselineNodes && state.baselineNodes.has(el)) ||
+      geminiIsUserElement(el) ||
+      (el.closest && el.closest('[data-agenthud-bar="1"]'));
+
+    for (const img of querySelectorAllDeep(document, "img")) {
+      if (skipEl(img)) continue;
+      const raw = img.currentSrc || img.src || "";
+      if (!raw || raw.startsWith("data:image/svg+xml")) continue;
+      if ((state.baselineUrls && state.baselineUrls.has(raw)) || state.downloadedMediaUrls.has(raw) || seen.has(raw)) continue;
+      if (img.closest && img.closest("bard-avatar, .avatar, .user-avatar")) continue;
+      const alt = (img.getAttribute("alt") || "").toLowerCase();
+      if (/\b(?:avatar|profile|icon|logo)\b/.test(alt)) continue;
+      const rect = img.getBoundingClientRect();
+      const w = img.naturalWidth || img.width || rect.width || 0;
+      const h = img.naturalHeight || img.height || rect.height || 0;
+      if (w < 64 || (h > 0 && h < 64)) continue;
+      const resolved = await resolveDownloadableUrl(raw);
+      if (!resolved) continue;
+      seen.add(raw);
+      state.downloadedMediaUrls.add(raw);
+      results.push({
+        url: resolved.url,
+        name: guessNameFromUrl(raw, `gemini-image-${results.length + 1}.png`),
+        mime: resolved.mime || "image/png",
+        kind: "image",
+      });
+    }
+
+    for (const video of querySelectorAllDeep(document, "video")) {
+      if (skipEl(video)) continue;
+      const sourceEl = video.querySelector("source[src]");
+      const raw = video.currentSrc || video.src || (sourceEl && sourceEl.src) || "";
+      if (!raw || (state.baselineUrls && state.baselineUrls.has(raw)) || state.downloadedMediaUrls.has(raw) || seen.has(raw)) continue;
+      const resolved = await resolveDownloadableUrl(raw);
+      if (!resolved) continue;
+      seen.add(raw);
+      state.downloadedMediaUrls.add(raw);
+      results.push({
+        url: resolved.url,
+        name: guessNameFromUrl(raw, `gemini-video-${results.length + 1}.mp4`),
+        mime: resolved.mime || "video/mp4",
+        kind: "video",
+      });
+    }
+
+    for (const a of querySelectorAllDeep(document, "a[download]")) {
+      if (skipEl(a)) continue;
+      const raw = a.href || "";
+      if (!raw || (state.baselineUrls && state.baselineUrls.has(raw)) || state.downloadedMediaUrls.has(raw) || seen.has(raw)) continue;
+      const resolved = await resolveDownloadableUrl(raw);
+      if (!resolved) continue;
+      seen.add(raw);
+      state.downloadedMediaUrls.add(raw);
+      results.push({
+        url: resolved.url,
+        name: (a.getAttribute("download") || "").trim() || guessNameFromUrl(raw, `gemini-file-${results.length + 1}`),
+        mime: resolved.mime || "application/octet-stream",
+        kind: "file",
+      });
+    }
+
+    for (const el of querySelectorAllDeep(document, "*")) {
+      if (skipEl(el)) continue;
+      const raw = geminiBackgroundImageUrl(el);
+      if (!raw || !/^(?:https?:|blob:|data:)/i.test(raw)) continue;
+      if ((state.baselineUrls && state.baselineUrls.has(raw)) || state.downloadedMediaUrls.has(raw) || seen.has(raw)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 128 || rect.height < 128) continue;
+      const meta = `${el.className || ""} ${el.id || ""} ${raw}`;
+      if (/\b(?:avatar|favicon|emoji|profile-pic|user-icon|logo|icon)\b/i.test(meta)) continue;
+      const resolved = await resolveDownloadableUrl(raw);
+      if (!resolved) continue;
+      seen.add(raw);
+      state.downloadedMediaUrls.add(raw);
+      results.push({
+        url: resolved.url,
+        name: guessNameFromUrl(raw, `gemini-image-${results.length + 1}.png`),
+        mime: resolved.mime || "image/png",
+        kind: "image",
+      });
+    }
+
+    return results;
+  }
+
+  async function collectGeminiTurnMedia() {
+    const out = [];
+    const seen = new Set();
+    const push = (items) => {
+      for (const item of items || []) {
+        if (!item || !item.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        out.push(item);
+      }
+    };
+    const lastTurn = geminiLastModelTurn();
+    if (lastTurn) push(await collectGeneratedMedia(lastTurn, true));
+    push(await collectGeminiNewDocumentMedia());
+    return out;
+  }
+
+  function stopGeminiLateWatch() {
+    if (geminiLateWatchTimer) {
+      clearTimeout(geminiLateWatchTimer);
+      geminiLateWatchTimer = null;
+    }
+    geminiLateWatch = null;
+  }
+
+  function startGeminiLateWatch(turnState) {
+    if (geminiLateWatchTimer) clearTimeout(geminiLateWatchTimer);
+    geminiLateWatchTimer = null;
+    geminiLateWatch = turnState;
+    const tick = async () => {
+      geminiLateWatchTimer = null;
+      const st = geminiLateWatch;
+      if (!st) return;
+      if (state.sessionId !== st.sessionId || state.streaming) {
+        geminiLateWatch = null;
+        return;
+      }
+      let text = "";
+      const lastTurn = geminiLastModelTurn();
+      if (lastTurn) text = extractCleanModelText(lastTurn, 16000);
+      let newMedia = [];
+      try {
+        const media = await collectGeminiTurnMedia();
+        newMedia = media.filter((m) => !st.mediaUrls.has(m.url));
+        for (const m of newMedia) st.mediaUrls.add(m.url);
+      } catch {
+        newMedia = [];
+      }
+      const now = Date.now();
+      const textChanged = Boolean(text) && text !== st.emittedText;
+      const hasNew = newMedia.length > 0;
+      if (hasNew || textChanged) {
+        if (text) st.emittedText = text;
+        const message = st.emittedText || (st.mediaUrls.size > 0 ? "(Generated media)" : "");
+        const isFinal = st.finalEmitted || st.mediaUrls.size > 0;
+        await emitEvent(
+          {
+            type: "session.turn.completed",
+            session_id: st.sessionId,
+            turn_id: st.turnId,
+            title: st.title,
+            ...(message ? { message } : {}),
+            final: isFinal,
+            update: true,
+          },
+          hasNew ? { media: newMedia } : {},
+        );
+        if (isFinal) st.finalEmitted = true;
+        if (hasNew) st.deadline = Math.max(st.deadline, now + GEMINI_LATE_MEDIA_MS);
+      } else if (!st.finalEmitted && now >= st.deadline) {
+        const message = st.emittedText || (st.mediaUrls.size > 0 ? "(Generated media)" : "");
+        await emitEvent({
+          type: "session.turn.completed",
+          session_id: st.sessionId,
+          turn_id: st.turnId,
+          title: st.title,
+          ...(message ? { message } : {}),
+          final: true,
+          update: true,
+        }, {});
+        st.finalEmitted = true;
+      }
+      if (now >= st.deadline && st.finalEmitted) {
+        geminiLateWatch = null;
+        return;
+      }
+      geminiLateWatchTimer = setTimeout(() => { void tick(); }, 800);
+    };
+    geminiLateWatchTimer = setTimeout(() => { void tick(); }, 600);
+  }
+
+  async function finishGeminiTurn({ completedSessionId, turnId, title }) {
+    await settleGeminiOutput(7000);
+    const lastTurn = geminiLastModelTurn();
+    const replyText = lastTurn ? extractCleanModelText(lastTurn, 16000) : "";
+    let media = [];
+    try {
+      media = await collectGeminiTurnMedia();
+    } catch {
+      media = [];
+    }
+    const message = replyText || (media.length > 0 ? "(Generated media)" : "");
+    const base = {
+      type: "session.turn.completed",
+      session_id: completedSessionId,
+      turn_id: turnId,
+      title,
+    };
+    if (media.length > 0) {
+      await emitEvent(
+        { ...base, ...(message ? { message } : {}), final: true },
+        { media },
+      );
+      startGeminiLateWatch({
+        sessionId: completedSessionId,
+        turnId,
+        title,
+        emittedText: replyText,
+        finalEmitted: true,
+        deadline: Date.now() + GEMINI_LATE_MEDIA_MS,
+        mediaUrls: new Set(media.map((m) => m.url)),
+      });
+    } else {
+      await emitEvent(
+        { ...base, ...(message ? { message } : {}), final: false },
+        {},
+      );
+      startGeminiLateWatch({
+        sessionId: completedSessionId,
+        turnId,
+        title,
+        emittedText: replyText,
+        finalEmitted: false,
+        deadline: Date.now() + GEMINI_LATE_NO_MEDIA_MS,
+        mediaUrls: new Set(),
+      });
+    }
   }
 
   async function attachFilesToComposer(composer, attachments) {
@@ -1321,6 +1636,11 @@
     if (text && text.length > 0) {
       await fillComposer(composer, text);
     }
+
+    // Capture a baseline of media that already existed before this turn.
+    stopGeminiLateWatch();
+    state.turnPromptText = text || "";
+    captureGeminiMediaBaseline();
 
     // Wait briefly (100-500ms) for Gemini's Angular send button to appear/enable
     await delay(120);

@@ -79,7 +79,7 @@
 
   <h2>生成图片与文件</h2>
   <p>Muse 生成图片或文件后，<code>muse_ask</code> / <code>muse_reply</code> 会把生成结果下载到 Chrome 下载目录的 <code>agent-hud/muse-web-tool/&lt;session&gt;/</code> 下，并返回本地绝对路径；图片还会作为图片内容块直接返回给调用方。助手应当把图片或文件原样转发给你，不需要再打开网页手工下载。</p>
-  <p class="small">该修复需要 Muse 扩展 0.0.3 及以上：重新下载 Muse 扩展 ZIP 覆盖解压目录，在 <code>chrome://extensions</code> 点刷新，然后新开一个助手会话让 MCP 服务加载新版本。</p>
+  <p class="small">该修复需要 Muse 扩展 0.0.3、Gemini / ChatGPT 扩展 0.0.2 及以上：重新下载对应扩展 ZIP 覆盖解压目录，在 <code>chrome://extensions</code> 点刷新，然后新开一个助手会话让 MCP 服务加载新版本。</p>
 
   <h2>回复慢 / pending</h2>
   <p>如果回复在等待时间内还没生成完，<code>*_ask</code> 会返回 <strong>pending</strong> 和 <code>session_id</code>。这是正常情况：</p>
@@ -105,19 +105,19 @@
       <h3>Muse Web Tool Bridge</h3>
       <div class="site">muse.ai</div>
       <p>调用 Meta Muse 网页版，适合研究、问答和写作。</p>
-      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.8/muse-extension.zip">下载 Muse 扩展 ZIP</button>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.9/muse-extension.zip">下载 Muse 扩展 ZIP</button>
     </div>
     <div class="card">
       <h3>Gemini Web Tool Bridge</h3>
       <div class="site">gemini.google.com</div>
       <p>调用 Google Gemini 网页版；支持上传本地文件。</p>
-      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.8/gemini-extension.zip">下载 Gemini 扩展 ZIP</button>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.9/gemini-extension.zip">下载 Gemini 扩展 ZIP</button>
     </div>
     <div class="card">
       <h3>ChatGPT Web Tool Bridge</h3>
       <div class="site">chatgpt.com（含 Dot）</div>
       <p>调用 ChatGPT 和 ChatGPT Dot；支持上传本地文件。</p>
-      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.8/chatgpt-extension.zip">下载 ChatGPT 扩展 ZIP</button>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.9/chatgpt-extension.zip">下载 ChatGPT 扩展 ZIP</button>
     </div>
   </div>
   <h3 style="margin-top:16px">加载步骤</h3>
@@ -129,7 +129,7 @@
     <li>新开一个助手会话，调用对应的 <code>*_status</code> 检查连接。</li>
   </ol>
   <div id="status" class="status"></div>
-  <p class="small">更新扩展时，重新下载最新 ZIP、覆盖解压目录，然后在 <code>chrome://extensions</code> 点该扩展的刷新按钮。也可以直接查看 <a href="https://github.com/lanbohello163/web-ai-tools/releases/tag/v0.2.8" target="_blank" rel="noreferrer">GitHub Release 页面</a>。</p>
+  <p class="small">更新扩展时，重新下载最新 ZIP、覆盖解压目录，然后在 <code>chrome://extensions</code> 点该扩展的刷新按钮。也可以直接查看 <a href="https://github.com/lanbohello163/web-ai-tools/releases/tag/v0.2.9" target="_blank" rel="noreferrer">GitHub Release 页面</a>。</p>
 
   <h2>连接不上怎么排查</h2>
   <table>

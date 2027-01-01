@@ -72,6 +72,10 @@
   let observer = null;
   const discoveredSidebarSessions = new Set();
   const downloadedMediaKeys = new Set();
+  const CHATGPT_LATE_NO_MEDIA_MS = 2500;
+  const CHATGPT_LATE_MEDIA_MS = 10000;
+  let chatGptLateWatch = null;
+  let chatGptLateTimer = null;
 
   function isElementVisible(el) {
     if (!el || !el.isConnected) {
@@ -783,6 +787,174 @@
     return result;
   }
 
+  function findNewestAssistant(nodes) {
+    for (let i = nodes.length - 1; i >= 0; i -= 1) {
+      if (classifyNode(nodes[i]) !== "user") {
+        return { key: getNodeKey(nodes[i], i), node: nodes[i] };
+      }
+    }
+    return null;
+  }
+
+  function chatGptTurnSignature() {
+    const nodes = getMessageNodes();
+    const newestAssistant = findNewestAssistant(nodes);
+    const containers = getTurnScanContainers(nodes, newestAssistant);
+    const text = newestAssistant ? extractPreferredAssistantText(newestAssistant.node) : "";
+    let raw = "";
+    let loading = 0;
+    for (const container of containers) {
+      if (!container || !container.querySelectorAll) continue;
+      for (const el of container.querySelectorAll("img, video, a[download][href]")) {
+        if (el.closest && el.closest('[data-agenthud-bar="true"]')) continue;
+        if (el.tagName === "IMG") {
+          const src = el.currentSrc || el.src || "";
+          if (!src) continue;
+          raw += "|" + src;
+          if (!el.complete) loading += 1;
+        } else if (el.tagName === "VIDEO") {
+          const sourceEl = el.querySelector("source[src]");
+          const src = el.currentSrc || el.src || (sourceEl && sourceEl.src) || "";
+          if (src) raw += "|" + src;
+        } else {
+          if (el.href) raw += "|" + el.href;
+        }
+      }
+    }
+    return { sig: `${text.length}:${text.slice(-80)}|${raw}`, loading };
+  }
+
+  async function settleChatGptOutput(maxWaitMs = 7000) {
+    const started = Date.now();
+    let lastSig = "";
+    let stableSince = 0;
+    while (Date.now() - started < maxWaitMs) {
+      const { sig, loading } = chatGptTurnSignature();
+      if (sig === lastSig) {
+        if (!stableSince) stableSince = Date.now();
+        if (loading === 0 && Date.now() - stableSince >= 700) break;
+      } else {
+        lastSig = sig;
+        stableSince = Date.now();
+      }
+      await sleep(180);
+    }
+  }
+
+  function stopChatGptLateWatch() {
+    if (chatGptLateTimer) {
+      clearTimeout(chatGptLateTimer);
+      chatGptLateTimer = null;
+    }
+    chatGptLateWatch = null;
+  }
+
+  function startChatGptLateWatch(turnState) {
+    if (chatGptLateTimer) clearTimeout(chatGptLateTimer);
+    chatGptLateTimer = null;
+    chatGptLateWatch = turnState;
+    const tick = async () => {
+      chatGptLateTimer = null;
+      const st = chatGptLateWatch;
+      if (!st) return;
+      if (currentSessionId !== st.sessionId || isStreaming) {
+        chatGptLateWatch = null;
+        return;
+      }
+      const nodes = getMessageNodes();
+      const newestAssistant = findNewestAssistant(nodes);
+      let collected = { message: "", media: [] };
+      try {
+        collected = await collectTurnReplyAndMedia(nodes, newestAssistant);
+      } catch {
+        collected = { message: "", media: [] };
+      }
+      const text = collected.message === "(Generated media)" ? "" : collected.message || "";
+      const newMedia = (collected.media || []).filter((m) => m && m.url && !st.mediaUrls.has(m.url));
+      for (const m of newMedia) st.mediaUrls.add(m.url);
+      const now = Date.now();
+      const textChanged = Boolean(text) && text !== st.emittedText;
+      const hasNew = newMedia.length > 0;
+      if (hasNew || textChanged) {
+        if (text) st.emittedText = text;
+        const message = st.emittedText || (st.mediaUrls.size > 0 ? "(Generated media)" : "");
+        const isFinal = st.finalEmitted || st.mediaUrls.size > 0;
+        await emitEvent(
+          {
+            type: "session.turn.completed",
+            session_id: st.sessionId,
+            turn_id: st.turnId,
+            ...(message ? { message } : {}),
+            final: isFinal,
+            update: true,
+          },
+          hasNew ? newMedia : [],
+        );
+        if (isFinal) st.finalEmitted = true;
+        if (hasNew) st.deadline = Math.max(st.deadline, now + CHATGPT_LATE_MEDIA_MS);
+      } else if (!st.finalEmitted && now >= st.deadline) {
+        const message = st.emittedText || (st.mediaUrls.size > 0 ? "(Generated media)" : "");
+        await emitEvent({
+          type: "session.turn.completed",
+          session_id: st.sessionId,
+          turn_id: st.turnId,
+          ...(message ? { message } : {}),
+          final: true,
+          update: true,
+        }, []);
+        st.finalEmitted = true;
+      }
+      if (now >= st.deadline && st.finalEmitted) {
+        chatGptLateWatch = null;
+        return;
+      }
+      chatGptLateTimer = setTimeout(() => { void tick(); }, 800);
+    };
+    chatGptLateTimer = setTimeout(() => { void tick(); }, 600);
+  }
+
+  async function finishChatGptTurn({ turnId, sessionId }) {
+    await settleChatGptOutput(7000);
+    const nodes = getMessageNodes();
+    const newestAssistant = findNewestAssistant(nodes);
+    let collected = { message: "", media: [] };
+    try {
+      collected = await collectTurnReplyAndMedia(nodes, newestAssistant);
+    } catch {
+      collected = { message: "", media: [] };
+    }
+    const rawMessage = collected.message || "";
+    const text = rawMessage === "(Generated media)" ? "" : rawMessage;
+    const media = collected.media || [];
+    const message = text || (media.length > 0 ? "(Generated media)" : "");
+    const base = {
+      type: "session.turn.completed",
+      session_id: sessionId,
+      turn_id: turnId,
+    };
+    if (media.length > 0) {
+      await emitEvent({ ...base, ...(message ? { message } : {}), final: true }, media);
+      startChatGptLateWatch({
+        sessionId,
+        turnId,
+        emittedText: text,
+        finalEmitted: true,
+        deadline: Date.now() + CHATGPT_LATE_MEDIA_MS,
+        mediaUrls: new Set(media.map((m) => m.url)),
+      });
+    } else {
+      await emitEvent({ ...base, ...(message ? { message } : {}), final: false }, []);
+      startChatGptLateWatch({
+        sessionId,
+        turnId,
+        emittedText: text,
+        finalEmitted: false,
+        deadline: Date.now() + CHATGPT_LATE_NO_MEDIA_MS,
+        mediaUrls: new Set(),
+      });
+    }
+  }
+
   function ensureStreamingPoll() {
     const shouldPoll = isStreaming || Date.now() < awaitingTurnStartUntil;
     if (!shouldPoll) {
@@ -999,48 +1171,18 @@
       ensureStreamingPoll();
       const completedTurnId = currentTurnId || `turn_${Date.now()}`;
       currentTurnId = null;
-      const shouldCollectMedia = !newestAssistant || !downloadedMediaKeys.has(newestAssistant.key);
       if (newestAssistant) {
         lastAssistantMessageKey = newestAssistant.key;
         downloadedMediaKeys.add(newestAssistant.key);
       }
-      const collected = shouldCollectMedia
-        ? await collectTurnReplyAndMedia(nodes, newestAssistant)
-        : {
-            message: newestAssistant ? extractNodeText(newestAssistant.node) : "",
-            media: [],
-          };
-      await emitEvent(
-        {
-          type: "session.turn.completed",
-          session_id: currentSessionId,
-          turn_id: completedTurnId,
-          message: collected.message,
-        },
-        collected.media
-      );
+      void finishChatGptTurn({ turnId: completedTurnId, sessionId: currentSessionId });
     } else if (!streamingNow && newestAssistant && newestAssistant.key !== lastAssistantMessageKey) {
       // Proactive update pushed without a preceding user turn (common in ChatGPT Dot).
       lastAssistantMessageKey = newestAssistant.key;
       turnCounter += 1;
       const proactiveTurnId = `turn_${Date.now()}_${turnCounter}`;
-      const shouldCollectMedia = !downloadedMediaKeys.has(newestAssistant.key);
       downloadedMediaKeys.add(newestAssistant.key);
-      const collected = shouldCollectMedia
-        ? await collectTurnReplyAndMedia(nodes, newestAssistant)
-        : {
-            message: extractNodeText(newestAssistant.node),
-            media: [],
-          };
-      await emitEvent(
-        {
-          type: "session.turn.completed",
-          session_id: currentSessionId,
-          turn_id: proactiveTurnId,
-          message: collected.message,
-        },
-        collected.media
-      );
+      void finishChatGptTurn({ turnId: proactiveTurnId, sessionId: currentSessionId });
     } else if (isStreaming || Date.now() < awaitingTurnStartUntil) {
       ensureStreamingPoll();
     }
@@ -1433,6 +1575,8 @@
     if (hasText) {
       setComposerValue(composer, text);
     }
+
+    stopChatGptLateWatch();
 
     // Wait briefly for ProseMirror/React to enable the Send button.
     let sendBtn = null;

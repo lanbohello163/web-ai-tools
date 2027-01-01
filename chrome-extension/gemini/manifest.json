@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Web Tool Bridge",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Let the Gemini Web Tool Mira plugin ask Google Gemini through your logged-in Chrome tab. Connects to a local WebSocket bridge (127.0.0.1:17900).",
   "permissions": [
     "tabs",

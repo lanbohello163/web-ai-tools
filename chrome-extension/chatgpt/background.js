@@ -34,6 +34,7 @@ const DEFAULT_STORAGE = {
 let nativePort = null;
 let wsSocket = null;
 let connectPromise = null;
+let bridgeFeatures = new Set();
 const pendingPings = new Map();
 const pendingHudCalls = new Map();
 
@@ -268,6 +269,7 @@ async function connectHost(hostName, _allowFallback) {
       if (wsSocket !== ws) return;
       wsSocket = null;
       nativePort = null;
+      bridgeFeatures = new Set();
       const errMsg = "ChatGPT Web Tool bridge disconnected";
       resolvePendingPings({ ok: false, error: errMsg });
       rejectPendingHudCalls(errMsg);
@@ -700,6 +702,7 @@ async function handleNativeMessage(msg) {
   if (msg.type === "hello_ack") {
     const hudConnected = Boolean(msg.ok);
     const hudEnabled = Boolean(msg.enabled ?? msg.ok);
+    bridgeFeatures = new Set(Array.isArray(msg.features) ? msg.features.map(String) : []);
     await patchState({
       nativeState: "connected",
       hudConnected,
@@ -789,6 +792,10 @@ async function recordAndForwardEvent(tabId, event, meta = {}) {
     if (files.length > 0) {
       outgoingEvent = { ...event, files };
     }
+  }
+
+  if (outgoingEvent.final === false && !bridgeFeatures.has("completion-final")) {
+    return;
   }
 
   const state = await getState();

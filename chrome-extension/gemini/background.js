@@ -26,6 +26,7 @@ const GEMINI_URL_PATTERNS = ["https://gemini.google.com/*"];
 let nativePort = null;
 let wsSocket = null;
 let connectPromise = null;
+let bridgeFeatures = new Set();
 
 const DEFAULT_SESSION_STATE = {
   nativeConnected: false,
@@ -280,6 +281,7 @@ async function ensureNativeConnected(forceReconnect = false, hostName = UNIFIED_
       if (wsSocket !== ws) return;
       wsSocket = null;
       nativePort = null;
+      bridgeFeatures = new Set();
       void (async () => {
         await patchState({
           nativeConnected: false,
@@ -307,6 +309,7 @@ async function handleNativeMessage(message, hostName) {
   if (message.type === "hello_ack") {
     const ok = Boolean(message.ok);
     const enabled = typeof message.enabled === "boolean" ? message.enabled : ok;
+    bridgeFeatures = new Set(Array.isArray(message.features) ? message.features.map(String) : []);
     await patchState({
       nativeConnected: true,
       nativeHost: hostName,
@@ -1127,6 +1130,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (files.length > 0) {
             eventPayload = { ...eventPayload, files };
           }
+        }
+        if (eventPayload && eventPayload.final === false && !bridgeFeatures.has("completion-final")) {
+          sendResponse({ ok: true, skipped: true });
+          return;
         }
         await ensureNativeConnected();
         const sent = sendToNative({
