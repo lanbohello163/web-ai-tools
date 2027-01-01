@@ -1,20 +1,36 @@
 {
   "name": "web-ai-tools",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "One Mira plugin for Muse, Gemini and ChatGPT (including Dot) web tools. Includes three MCP servers, a complete usage & Chrome-extension installer page, and three optional Chrome extensions users install only when needed.",
   "extensions": {
     "pro.mira": {
       "apiVersion": 1,
       "displayName": "Web AI Tools",
       "displayNameZh": "网页 AI 工具（Muse / Gemini / ChatGPT）",
+      "descriptionZh": "让 Mira 一句话调用 Muse、Gemini 和 ChatGPT 网页版：支持继续追问、会话列表和上传文件；按需安装三个 Chrome 扩展，安装与使用说明都在插件页里。",
       "category": "agents",
       "permissions": [],
+      "functions": {
+        "entry": "pro.mira/functions.js",
+        "timeoutSec": 10
+      },
       "contributes": {
         "settings": {
           "ui": "pro.mira/ui/install.html"
-        }
+        },
+        "commands": [
+          {
+            "id": "open-guide",
+            "title": "Open Web AI Tools Guide",
+            "titleZh": "打开 Web AI Tools 使用说明",
+            "run": {
+              "fn": "openGuide"
+            }
+          }
+        ]
       },
-      "icon": "pro.mira/assets/icon.webp"
+      "icon": "pro.mira/assets/icon.webp",
+      "cover": "pro.mira/assets/cover.webp"
     }
   }
 }
