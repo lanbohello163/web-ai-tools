@@ -42,6 +42,7 @@ const STORAGE_KEYS = {
 let nativePort = null;
 let wsSocket = null;
 let connectPromise = null;
+let bridgeFeatures = new Set();
 
 /** Ephemeral in-flight hud_call promise resolvers (cleared on disconnect/timeout). */
 const pendingHudCalls = new Map();
@@ -395,6 +396,7 @@ async function connectToHost(hostName, _allowFallback) {
       if (wsSocket !== ws) return;
       wsSocket = null;
       nativePort = null;
+      bridgeFeatures = new Set();
       rejectAllPendingHudCalls("Muse Web Tool bridge disconnected");
       void updateBridgeStatus({
         nativeConnected: false,
@@ -474,6 +476,9 @@ async function handleNativeMessage(message, hostName) {
     case "hello_ack": {
       const ok = Boolean(message.ok);
       const enabled = message.enabled !== undefined ? Boolean(message.enabled) : ok;
+      bridgeFeatures = new Set(
+        Array.isArray(message.features) ? message.features.map(String) : [],
+      );
       await updateBridgeStatus({
         nativeConnected: true,
         hudConnected: ok,
@@ -1011,6 +1016,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       // Messages from content script
       if (message.type === "muse_event" && message.event) {
+        // Older bridges resolve every completion they see. Do not forward a
+        // provisional completion to them; they only understand the final one.
+        if (message.event.final === false && !bridgeFeatures.has("completion-final")) {
+          sendResponse({ ok: true, skipped: true });
+          return;
+        }
         const tabId = sender.tab?.id;
         if (typeof tabId === "number") {
           await upsertSession(tabId, {

@@ -10,6 +10,13 @@ const MAX_FRAME = 16 * 1024 * 1024;
 const MAX_RECENT_COMPLETIONS = 100;
 const WAIT_SEC_DEFAULT = 90;
 const WAIT_SEC_MAX = 600;
+const EMPTY_COMPLETION_GRACE_MS = 8000;
+
+function hasCompletionContent(ev) {
+  const msg = typeof ev?.message === "string" ? ev.message.trim() : "";
+  const files = Array.isArray(ev?.files) ? ev.files : [];
+  return Boolean(msg) || files.length > 0;
+}
 
 function clampWait(value, fallback) {
   const n = Number(value);
@@ -271,7 +278,13 @@ class BridgeLeader {
         extensionId: msg.extension_id || "",
         connectedAt: Date.now(),
       };
-      ws.sendJson({ type: "hello_ack", ok: true, enabled: true, server: "muse-web-tool" });
+      ws.sendJson({
+        type: "hello_ack",
+        ok: true,
+        enabled: true,
+        server: "muse-web-tool",
+        features: ["completion-final", "media-updates"],
+      });
       return;
     }
     if (msg.type === "ping") {
@@ -322,6 +335,7 @@ class BridgeLeader {
         this.recentCompletions.splice(0, this.recentCompletions.length - MAX_RECENT_COMPLETIONS);
       }
       this.resolveAsks(ev, at);
+      this.upgradeDoneAsks(ev, at);
       return;
     }
     if (ev.type === "session.turn.interrupted") {
@@ -369,17 +383,75 @@ class BridgeLeader {
 
   resolveAsks(ev, at) {
     for (const ask of this.allAsks()) {
-      if (ask.status !== "pending") continue;
-      if (this.completionMatches(ask, ev, at)) this.resolveAsk(ask, ev, at);
+      if (ask.status !== "pending" && ask.status !== "sending") continue;
+      this.handleCompletionForAsk(ask, ev, at);
+    }
+  }
+
+  handleCompletionForAsk(ask, ev, at) {
+    if (ask.status === "done" || ask.status === "error") return;
+    if (!this.completionMatches(ask, ev, at)) return;
+    if (ev.final === false) {
+      // Provisional completion from the page adapter: keep the ask open, but
+      // remember any text so a later final/update can enrich the result.
+      if (typeof ev.message === "string" && ev.message) ask.reply = ev.message;
+      if (Array.isArray(ev.files) && ev.files.length) ask.files = ev.files;
+      return;
+    }
+    if (ev.final === true || hasCompletionContent(ev)) {
+      this.resolveAsk(ask, ev, at);
+      return;
+    }
+    // Legacy extension completion with neither text nor files. Keep it
+    // pending briefly: the media may still be mounting and a follow-up
+    // completion can arrive with the real content.
+    ask.pendingEv = ev;
+    if (ask.emptyHoldTimer) return;
+    ask.emptyHoldTimer = setTimeout(() => {
+      ask.emptyHoldTimer = null;
+      if (ask.status !== "pending" && ask.status !== "sending") return;
+      this.resolveAsk(ask, ask.pendingEv || ev, Date.now());
+    }, EMPTY_COMPLETION_GRACE_MS);
+    if (typeof ask.emptyHoldTimer.unref === "function") ask.emptyHoldTimer.unref();
+  }
+
+  upgradeDoneAsks(ev, at) {
+    if (ev.type !== "session.turn.completed") return;
+    const sid = ev.session_id ? String(ev.session_id) : "";
+    const turnId = ev.turn_id ? String(ev.turn_id) : "";
+    for (const ask of this.allAsks()) {
+      if (ask.status !== "done") continue;
+      if (ask.sessionId && sid && ask.sessionId !== sid) continue;
+      if (turnId && ask.turnId && ask.turnId !== turnId) continue;
+      if (!turnId && ask.turnId) continue;
+      const newReply = typeof ev.message === "string" ? ev.message : "";
+      const newFiles = Array.isArray(ev.files) ? ev.files : [];
+      const replyChanged = newReply && newReply !== ask.reply;
+      const filesChanged =
+        newFiles.length > (ask.files || []).length ||
+        (newFiles.length > 0 && JSON.stringify(newFiles) !== JSON.stringify(ask.files || []));
+      if (!replyChanged && !filesChanged) continue;
+      if (newReply) ask.reply = newReply;
+      if (newFiles.length) ask.files = newFiles;
+      if (ev.title) ask.title = ev.title;
+      if (at) ask.completedAt = at;
+      this.notifyAsk(ask);
     }
   }
 
   resolveAsk(ask, ev, at) {
     if (ask.status === "done" || ask.status === "error") return;
+    if (ask.emptyHoldTimer) {
+      clearTimeout(ask.emptyHoldTimer);
+      ask.emptyHoldTimer = null;
+    }
+    ask.pendingEv = null;
     ask.status = "done";
     ask.completedAt = at;
-    ask.reply = typeof ev.message === "string" ? ev.message : "";
-    ask.files = Array.isArray(ev.files) ? ev.files : [];
+    const nextReply = typeof ev.message === "string" ? ev.message : "";
+    const nextFiles = Array.isArray(ev.files) ? ev.files : [];
+    ask.reply = nextReply || ask.reply || "";
+    ask.files = nextFiles.length > 0 ? nextFiles : ask.files || [];
     ask.title = ev.title || ask.title || null;
     if (ev.turn_id) ask.turnId = String(ev.turn_id);
     this.notifyAsk(ask);
@@ -387,6 +459,11 @@ class BridgeLeader {
 
   failAsk(ask, message) {
     if (ask.status === "done" || ask.status === "error") return;
+    if (ask.emptyHoldTimer) {
+      clearTimeout(ask.emptyHoldTimer);
+      ask.emptyHoldTimer = null;
+    }
+    ask.pendingEv = null;
     ask.status = "error";
     ask.error = message;
     this.notifyAsk(ask);
@@ -400,8 +477,8 @@ class BridgeLeader {
     for (let i = this.recentCompletions.length - 1; i >= 0; i--) {
       const item = this.recentCompletions[i];
       if (this.completionMatches(ask, item.ev, item.receivedAt)) {
-        this.resolveAsk(ask, item.ev, item.receivedAt);
-        return true;
+        this.handleCompletionForAsk(ask, item.ev, item.receivedAt);
+        if (ask.status === "done") return true;
       }
     }
     return false;
@@ -417,11 +494,18 @@ class BridgeLeader {
   pruneAsks() {
     const cutoff = Date.now() - 30 * 60 * 1000;
     for (const [sid, list] of this.asksBySession) {
-      const kept = list.filter((a) => a.status === "pending" || a.status === "sending" || (a.completedAt || 0) >= cutoff);
+      const kept = list.filter((a) => {
+        const keep = a.status === "pending" || a.status === "sending" || (a.completedAt || 0) >= cutoff;
+        if (!keep && a.emptyHoldTimer) { clearTimeout(a.emptyHoldTimer); a.emptyHoldTimer = null; }
+        return keep;
+      });
       if (kept.length) this.asksBySession.set(sid, kept); else this.asksBySession.delete(sid);
     }
     for (const ask of [...this.unkeyedAsks]) {
-      if (ask.status !== "pending" && ask.status !== "sending" && (ask.completedAt || 0) < cutoff) this.unkeyedAsks.delete(ask);
+      if (ask.status !== "pending" && ask.status !== "sending" && (ask.completedAt || 0) < cutoff) {
+        if (ask.emptyHoldTimer) { clearTimeout(ask.emptyHoldTimer); ask.emptyHoldTimer = null; }
+        this.unkeyedAsks.delete(ask);
+      }
     }
   }
 
@@ -456,7 +540,7 @@ class BridgeLeader {
     });
   }
 
-  async ask(params = {}) {
+  async ask(params = {}, structured = false) {
     await this.waitForExtension(8000);
     const prompt = String(params.prompt ?? "").trim();
     const attachments = Array.isArray(params.attachments) ? params.attachments : [];
@@ -511,10 +595,12 @@ class BridgeLeader {
     ask.status = "pending";
     this.storeAsk(ask);
     this.tryResolveRecent(ask);
-    return await this.waitForAsk(ask, timeoutMs);
+    return await (structured
+      ? this.waitForAskResult(ask, timeoutMs)
+      : this.waitForAsk(ask, timeoutMs));
   }
 
-  async reply(params = {}) {
+  async reply(params = {}, structured = false) {
     const sid = String(params.session_id || "").trim();
     if (!sid) throw new Error("session_id 不能为空；请先用 muse_ask 或 muse_sessions 获取");
     this.pruneAsks();
@@ -525,10 +611,14 @@ class BridgeLeader {
       throw new Error(`没有找到会话 ${sid} 的 Muse 请求。请先用 muse_ask 发送问题，或用 muse_sessions 查看当前打开的会话。`);
     }
     if (ask.status === "error") throw new Error(ask.error || "Muse 请求失败");
-    if (ask.status === "done") return this.formatDone(ask);
+    if (ask.status === "done") {
+      return structured ? this.formatDoneResult(ask) : this.formatDone(ask);
+    }
     if (ask.status === "sending") throw new Error("Muse 请求仍在发送中，请稍后再试");
     const timeoutMs = clampWait(params.wait_sec, WAIT_SEC_DEFAULT) * 1000;
-    return await this.waitForAsk(ask, timeoutMs);
+    return await (structured
+      ? this.waitForAskResult(ask, timeoutMs)
+      : this.waitForAsk(ask, timeoutMs));
   }
 
   async sessions() {
@@ -572,7 +662,12 @@ class BridgeLeader {
     lines.push(`session_id: ${ask.sessionId || "unknown"}`);
     if (ask.startedAt && ask.completedAt) lines.push(`用时: ${((ask.completedAt - ask.startedAt) / 1000).toFixed(1)}s`);
     lines.push("");
-    lines.push(ask.reply || "（Muse 本轮没有返回文本）");
+    lines.push(
+      ask.reply ||
+        (Array.isArray(ask.files) && ask.files.length > 0
+          ? "（Muse 返回了图片/文件，见下方路径）"
+          : "（Muse 本轮没有返回文本）"),
+    );
     if (Array.isArray(ask.files) && ask.files.length > 0) {
       lines.push("", "生成的文件:");
       for (const f of ask.files) lines.push(`- ${f.path || f.name || "(unknown)"}`);
@@ -621,10 +716,66 @@ class BridgeLeader {
     });
   }
 
+  resultFromAsk(ask, kind) {
+    return {
+      kind,
+      session_id: ask.sessionId || "",
+      title: ask.title || "",
+      elapsed_sec:
+        ask.startedAt && ask.completedAt
+          ? Number(((ask.completedAt - ask.startedAt) / 1000).toFixed(1))
+          : null,
+      message: typeof ask.reply === "string" ? ask.reply : "",
+      files: Array.isArray(ask.files)
+        ? ask.files.map((f) => ({
+            path: f.path || "",
+            name: f.name || "",
+            mime: f.mime || "",
+            kind: f.kind || "file",
+          }))
+        : [],
+    };
+  }
+
+  formatDoneResult(ask) {
+    return { ...this.resultFromAsk(ask, "done"), text: this.formatDone(ask) };
+  }
+
+  formatPendingResult(ask, timeoutMs) {
+    return { ...this.resultFromAsk(ask, "pending"), text: this.formatPending(ask, timeoutMs) };
+  }
+
+  waitForAskResult(ask, timeoutMs) {
+    if (ask.status === "done") return Promise.resolve(this.formatDoneResult(ask));
+    if (ask.status === "error") return Promise.reject(new Error(ask.error || "Muse 请求失败"));
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const waiter = {
+        onDone: () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          ask.waiters.delete(waiter);
+          if (ask.status === "done") resolve(this.formatDoneResult(ask));
+          else reject(new Error(ask.error || "Muse 请求失败"));
+        },
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        ask.waiters.delete(waiter);
+        resolve(this.formatPendingResult(ask, timeoutMs));
+      }, timeoutMs);
+      ask.waiters.add(waiter);
+    });
+  }
+
   async rpcLocal(method, params = {}) {
     switch (method) {
       case "ask": return await this.ask(params);
       case "reply": return await this.reply(params);
+      case "ask_v2": return await this.ask(params, true);
+      case "reply_v2": return await this.reply(params, true);
       case "sessions": return await this.sessions();
       case "status": return await this.status();
       default: throw new Error(`未知方法：${String(method)}`);

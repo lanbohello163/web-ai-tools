@@ -64,6 +64,7 @@
     assistantMessages: [
       '[data-message-author-role="assistant"]',
       '[data-role="assistant"]',
+      '[data-message-role="assistant"]',
       '[data-testid*="assistant" i]',
       'main article',
       '[role="log"] > div',
@@ -105,6 +106,11 @@
   let backgroundWatchTimer = null;
   let backgroundWatchUntil = 0;
   let lastTurnBeforeSnapshot = null;
+  let turnMediaBaseline = null;
+  let baselineSetAt = 0;
+  let activeTurnPromptText = "";
+  let lateTurnWatch = null;
+  let lateTurnWatchTimer = null;
 
   // --- DOM Helpers ---
 
@@ -215,6 +221,323 @@
     const { count, node } = getLastAssistantNode();
     if (!node) return { count: 0, text: "" };
     return { count, text: extractCleanNodeText(node) };
+  }
+
+  // --- Deep DOM helpers (open shadow roots included), turn-settle and late media support ---
+
+  const LATE_NO_MEDIA_WATCH_MS = 2500;
+  const LATE_MEDIA_WATCH_MS = 10000;
+
+  function collectDeepRoots(root, roots = [], seen = new Set()) {
+    if (!root || seen.has(root)) return roots;
+    seen.add(root);
+    roots.push(root);
+    let nodes = [];
+    try {
+      nodes = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    } catch {
+      nodes = [];
+    }
+    for (const el of nodes) {
+      if (el && el.shadowRoot) collectDeepRoots(el.shadowRoot, roots, seen);
+    }
+    return roots;
+  }
+
+  function queryAllDeep(root, selector) {
+    const out = [];
+    const seen = new Set();
+    for (const scope of collectDeepRoots(root || document)) {
+      let list = [];
+      try {
+        list = scope.querySelectorAll(selector);
+      } catch {
+        list = [];
+      }
+      for (const el of list) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          out.push(el);
+        }
+      }
+    }
+    return out;
+  }
+
+  function getConversationRoot() {
+    return (
+      document.querySelector("[role='log'], [role='feed'], main, [role='main']") ||
+      document.body
+    );
+  }
+
+  function backgroundImageUrl(el) {
+    try {
+      const bg = getComputedStyle(el).backgroundImage || "";
+      const m = bg.match(/url\((?:"|')?(.*?)(?:"|')?\)/);
+      return m && m[1] ? m[1] : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function elementMediaKey(el) {
+    if (!el) return "";
+    if (el.tagName === "IMG") return el.currentSrc || el.src || "";
+    if (el.tagName === "VIDEO") {
+      const sourceEl = el.querySelector && el.querySelector("source[src]");
+      return el.currentSrc || el.src || sourceEl?.src || "";
+    }
+    if (el.tagName === "A") return el.href || "";
+    return "";
+  }
+
+  function isInsideUserMessage(el) {
+    if (!el || !el.closest) return false;
+    return Boolean(
+      el.closest(
+        '[data-message-author-role="user"], [data-role="user"], [data-message-role="user"], [data-testid*="user-message" i]',
+      ),
+    );
+  }
+
+  function snapshotMediaBaseline() {
+    const keys = new Set();
+    const root = getConversationRoot();
+    if (!root) return keys;
+    for (const el of queryAllDeep(root, "img, video, a[download]")) {
+      if (isInsideUserMessage(el)) continue;
+      const key = elementMediaKey(el);
+      if (key) keys.add(key);
+    }
+    for (const el of queryAllDeep(root, "*")) {
+      if (isInsideUserMessage(el)) continue;
+      const bg = backgroundImageUrl(el);
+      if (bg && /^(?:https?:|blob:|data:)/i.test(bg)) keys.add(bg);
+    }
+    return keys;
+  }
+
+  function extractFallbackReplyText() {
+    const root = getConversationRoot();
+    if (!root) return "";
+    const full = (root.innerText || "").trim();
+    if (!full) return "";
+    const probes = [];
+    const prompt = String(activeTurnPromptText || "").trim();
+    if (prompt) probes.push(prompt, prompt.slice(0, 80));
+    const lastUser = getLastUserText();
+    if (lastUser) probes.push(lastUser, lastUser.slice(0, 80));
+    for (const probe of probes) {
+      if (!probe) continue;
+      const idx = full.lastIndexOf(probe);
+      if (idx >= 0) {
+        const tail = full.slice(idx + probe.length).trim();
+        if (tail) return tail.slice(0, MAX_REPLY_CHARS);
+      }
+    }
+    return "";
+  }
+
+  function getAssistantReplyText() {
+    const { node } = getLastAssistantNode();
+    let text = node ? extractCleanNodeText(node) : "";
+    if (!text || !text.trim()) text = extractFallbackReplyText();
+    return String(text || "").trim();
+  }
+
+  function getDeepImageStats() {
+    const root = getConversationRoot();
+    let total = 0;
+    let loading = 0;
+    for (const img of queryAllDeep(root, "img")) {
+      if (img.closest && img.closest("[data-agenthud-cmd-bar='1']")) continue;
+      const src = img.currentSrc || img.src || "";
+      if (!src) continue;
+      const rect = img.getBoundingClientRect();
+      const bigEnough =
+        (img.naturalWidth >= 64 && img.naturalHeight >= 64) ||
+        img.width >= 64 ||
+        (rect.width >= 64 && rect.height >= 64);
+      if (!bigEnough) continue;
+      const meta = `${img.alt || ""} ${img.className || ""} ${src}`;
+      if (/\b(?:avatar|favicon|emoji|profile-pic|user-icon)\b/i.test(meta)) continue;
+      total += 1;
+      if (!img.complete || !img.naturalWidth) loading += 1;
+    }
+    return { total, loading };
+  }
+
+  function peekNewMediaCount() {
+    const root = getConversationRoot();
+    if (!root) return 0;
+    let count = 0;
+    for (const el of queryAllDeep(root, "img, video, a[download]")) {
+      if (isInsideUserMessage(el)) continue;
+      const key = elementMediaKey(el);
+      if (!key) continue;
+      if (turnMediaBaseline && turnMediaBaseline.has(key)) continue;
+      if (downloadedMediaUrls.has(key)) continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  async function settleTurnOutput(maxWaitMs = 7000) {
+    const started = Date.now();
+    let lastSig = "";
+    let stableSince = 0;
+    while (Date.now() - started < maxWaitMs) {
+      const text = getAssistantReplyText();
+      const stats = getDeepImageStats();
+      const sig = `${text.length}:${text.slice(-80)}|${stats.total}:${stats.loading}|${peekNewMediaCount()}`;
+      if (sig === lastSig) {
+        if (!stableSince) stableSince = Date.now();
+        if (stats.loading === 0 && Date.now() - stableSince >= 700) break;
+      } else {
+        lastSig = sig;
+        stableSince = Date.now();
+      }
+      await sleep(180);
+    }
+  }
+
+  async function collectTurnMedia() {
+    const out = [];
+    const seen = new Set();
+    const pushNew = (items) => {
+      for (const item of items || []) {
+        if (!item || !item.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        out.push(item);
+      }
+    };
+    const skip = new Set(turnMediaBaseline || []);
+    const { node } = getLastAssistantNode();
+    if (node) {
+      pushNew(await collectGeneratedMedia(node, { dedupe: true, skipUrls: skip }));
+    }
+    const root = getConversationRoot();
+    if (root) {
+      pushNew(
+        await scanNodeForMedia(root, {
+          dedupe: true,
+          skipUrls: skip,
+          mark: true,
+          scanLazyVideos: false,
+        }),
+      );
+    }
+    return out;
+  }
+
+  async function requestMediaDownload(media) {
+    if (!Array.isArray(media) || media.length === 0) return [];
+    try {
+      const dlResp = await chrome.runtime.sendMessage({
+        type: "muse_download_media",
+        session_id: currentSessionId,
+        media,
+      });
+      if (dlResp?.ok && Array.isArray(dlResp.files)) return dlResp.files;
+    } catch {
+      // ignore; retried by the late-turn watcher
+    }
+    return [];
+  }
+
+  function stopLateTurnWatch() {
+    if (lateTurnWatchTimer) {
+      clearTimeout(lateTurnWatchTimer);
+      lateTurnWatchTimer = null;
+    }
+    lateTurnWatch = null;
+  }
+
+  function startLateTurnWatch(turnState) {
+    if (lateTurnWatchTimer) clearTimeout(lateTurnWatchTimer);
+    lateTurnWatchTimer = null;
+    lateTurnWatch = turnState;
+    const tick = async () => {
+      lateTurnWatchTimer = null;
+      const st = lateTurnWatch;
+      if (!st) return;
+      if (currentSessionId !== st.sessionId || isGenerating) {
+        lateTurnWatch = null;
+        return;
+      }
+      let text = "";
+      try {
+        text = getAssistantReplyText();
+      } catch {
+        text = st.emittedText || "";
+      }
+      let newFiles = [];
+      try {
+        const media = await collectTurnMedia();
+        if (media.length > 0) newFiles = await requestMediaDownload(media);
+      } catch {
+        newFiles = [];
+      }
+      const existing = new Set(st.files.map((f) => f.path || f.name));
+      for (const f of newFiles) {
+        const key = f.path || f.name;
+        if (key && !existing.has(key)) {
+          existing.add(key);
+          st.files.push(f);
+        }
+      }
+      const now = Date.now();
+      const textChanged = String(text || "") !== String(st.emittedText || "");
+      const newContent = newFiles.length > 0 || (textChanged && Boolean(text));
+      if (newContent) {
+        st.emittedText = text || st.emittedText;
+        const messageText = text || (st.files.length > 0 ? "(Generated media)" : "");
+        await emitEvent(
+          {
+            type: "session.turn.completed",
+            session_id: st.sessionId,
+            turn_id: st.turnId,
+            ...(messageText ? { message: messageText } : {}),
+            ...(st.files.length > 0 ? { files: [...st.files] } : {}),
+            title: st.title,
+            final: true,
+            update: true,
+          },
+          "idle",
+        );
+        st.finalEmitted = true;
+        if (newFiles.length > 0) {
+          st.deadline = Math.max(st.deadline, now + LATE_MEDIA_WATCH_MS);
+        }
+      } else if (!st.finalEmitted && now >= st.deadline) {
+        const messageText = st.emittedText || (st.files.length > 0 ? "(Generated media)" : "");
+        await emitEvent(
+          {
+            type: "session.turn.completed",
+            session_id: st.sessionId,
+            turn_id: st.turnId,
+            ...(messageText ? { message: messageText } : {}),
+            ...(st.files.length > 0 ? { files: [...st.files] } : {}),
+            title: st.title,
+            final: true,
+            update: true,
+          },
+          "idle",
+        );
+        st.finalEmitted = true;
+      }
+      if (now >= st.deadline && st.finalEmitted) {
+        lateTurnWatch = null;
+        return;
+      }
+      lateTurnWatchTimer = setTimeout(() => {
+        void tick();
+      }, 800);
+    };
+    lateTurnWatchTimer = setTimeout(() => {
+      void tick();
+    }, 600);
   }
 
   function inferExtensionFromMime(mime, fallback) {
@@ -463,39 +786,60 @@
     return found;
   }
 
-  async function scanNodeForMedia(rootNode, { dedupe = true } = {}) {
+  async function scanNodeForMedia(
+    rootNode,
+    { dedupe = true, skipUrls = null, mark = true, scanLazyVideos = true } = {},
+  ) {
     if (!rootNode) return [];
     const results = [];
     const seenInNode = new Set();
     const skipPosterImgs = new Set();
     let idx = 0;
+    const alreadyHandled = (raw) =>
+      seenInNode.has(raw) ||
+      (skipUrls && skipUrls.has(raw)) ||
+      (dedupe && downloadedMediaUrls.has(raw));
+    const remember = (raw) => {
+      seenInNode.add(raw);
+      if (mark) downloadedMediaUrls.add(raw);
+    };
+    const nameFromUrl = (rawUrl, fallback) => {
+      try {
+        const u = new URL(rawUrl);
+        const base = decodeURIComponent((u.pathname.split("/").pop() || "").trim())
+          .replace(/[\\/:*?"<>|]/g, "_")
+          .slice(0, 80);
+        if (base && /\.[a-zA-Z0-9]{2,6}$/.test(base)) return base;
+      } catch {
+        // not a URL (data: etc.)
+      }
+      return fallback;
+    };
 
     // 1. Direct <video> / <video> source[src]
-    const videos = [...rootNode.querySelectorAll("video")].filter(
-      (v) => !v.closest("[data-agenthud-cmd-bar='1']"),
+    const videos = queryAllDeep(rootNode, "video").filter(
+      (v) => !(v.closest && v.closest("[data-agenthud-cmd-bar='1']")) && !isInsideUserMessage(v),
     );
     for (const video of videos) {
       const sourceEl = video.querySelector("source[src]");
       const src = video.currentSrc || video.src || sourceEl?.src || "";
-      if (!src || seenInNode.has(src)) continue;
-      if (dedupe && downloadedMediaUrls.has(src)) continue;
+      if (!src || alreadyHandled(src)) continue;
 
       const resolved = await resolveDownloadableUrl(src, sourceEl?.type || "video/mp4");
       if (!resolved) continue;
-      seenInNode.add(src);
-      downloadedMediaUrls.add(src);
+      remember(src);
       idx += 1;
       const ext = inferExtensionFromMime(resolved.mime, "mp4");
       results.push({
         url: resolved.url,
-        name: `muse_video_${Date.now()}_${idx}.${ext}`,
+        name: nameFromUrl(src, `muse_video_${Date.now()}_${idx}.${ext}`),
         mime: resolved.mime || "video/mp4",
         kind: "video",
       });
     }
 
     // 1b. Lazy video thumbnail cards (Muse renders poster <img> + "0:03" / "Video duration:" until clicked)
-    if (results.length === 0) {
+    if (results.length === 0 && scanLazyVideos) {
       const lazyCards = findLazyVideoCards(rootNode);
       for (const card of lazyCards) {
         let videoHit = findLazyVideoUrlWithoutClick(card.cardEl);
@@ -503,72 +847,94 @@
           videoHit = await revealLazyVideoUrl(card.triggerEl);
         }
         if (!videoHit || !videoHit.url) continue;
-        if (seenInNode.has(videoHit.url)) continue;
-        if (dedupe && downloadedMediaUrls.has(videoHit.url)) continue;
+        if (alreadyHandled(videoHit.url)) continue;
 
         const resolved = await resolveDownloadableUrl(
           videoHit.url,
           videoHit.mime || "video/mp4",
         );
         if (!resolved) continue;
-        seenInNode.add(videoHit.url);
-        downloadedMediaUrls.add(videoHit.url);
+        remember(videoHit.url);
         skipPosterImgs.add(card.imgEl);
         idx += 1;
         const ext = inferExtensionFromMime(resolved.mime, "mp4");
         results.push({
           url: resolved.url,
-          name: `muse_video_${Date.now()}_${idx}.${ext}`,
+          name: nameFromUrl(videoHit.url, `muse_video_${Date.now()}_${idx}.${ext}`),
           mime: resolved.mime || "video/mp4",
           kind: "video",
         });
       }
     }
 
-    // 2. Generated <img> elements (naturalWidth/Height >= 128, width >= 128, or rendered rect >= 128x128)
-    const imgs = [...rootNode.querySelectorAll("img")].filter(
-      (img) => !img.closest("[data-agenthud-cmd-bar='1']") && !skipPosterImgs.has(img),
+    // 2. Generated <img> elements (natural/rendered size >= 64px; also covers images that are still loading)
+    const imgs = queryAllDeep(rootNode, "img").filter(
+      (img) =>
+        !(img.closest && img.closest("[data-agenthud-cmd-bar='1']")) &&
+        !isInsideUserMessage(img) &&
+        !skipPosterImgs.has(img),
     );
     for (const img of imgs) {
       const src = img.currentSrc || img.src || "";
-      if (!src || seenInNode.has(src)) continue;
-      if (dedupe && downloadedMediaUrls.has(src)) continue;
+      if (!src || alreadyHandled(src)) continue;
       const rect = img.getBoundingClientRect();
       const bigEnough =
-        (img.naturalWidth >= 128 && img.naturalHeight >= 128) ||
-        img.width >= 128 ||
-        (rect.width >= 128 && rect.height >= 128);
+        (img.naturalWidth >= 64 && img.naturalHeight >= 64) ||
+        img.width >= 64 ||
+        (rect.width >= 64 && rect.height >= 64);
       if (!bigEnough) continue;
       const meta = `${img.alt || ""} ${img.className || ""} ${src}`;
       if (/\b(?:avatar|favicon|emoji|profile-pic|user-icon)\b/i.test(meta)) continue;
 
       const resolved = await resolveDownloadableUrl(src, "image/png", { preferFetch: true });
       if (!resolved) continue;
-      seenInNode.add(src);
-      downloadedMediaUrls.add(src);
+      remember(src);
       idx += 1;
       const ext = inferExtensionFromMime(resolved.mime, "png");
       results.push({
         url: resolved.url,
-        name: `muse_image_${Date.now()}_${idx}.${ext}`,
+        name: nameFromUrl(src, `muse_image_${Date.now()}_${idx}.${ext}`),
+        mime: resolved.mime || "image/png",
+        kind: "image",
+      });
+    }
+
+    // 2b. Generated image previews rendered as CSS background-image
+    for (const el of queryAllDeep(rootNode, "*")) {
+      if (el.closest && el.closest("[data-agenthud-cmd-bar='1']")) continue;
+      if (isInsideUserMessage(el)) continue;
+      const raw = backgroundImageUrl(el);
+      if (!raw || !/^(?:https?:|blob:|data:)/i.test(raw)) continue;
+      if (alreadyHandled(raw)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 128 || rect.height < 128) continue;
+      const meta = `${el.className || ""} ${el.id || ""} ${raw}`;
+      if (/\b(?:avatar|favicon|emoji|profile-pic|user-icon|logo|icon)\b/i.test(meta)) continue;
+
+      const resolved = await resolveDownloadableUrl(raw, "image/png", { preferFetch: true });
+      if (!resolved) continue;
+      remember(raw);
+      idx += 1;
+      const ext = inferExtensionFromMime(resolved.mime, "png");
+      results.push({
+        url: resolved.url,
+        name: nameFromUrl(raw, `muse_image_${Date.now()}_${idx}.${ext}`),
         mime: resolved.mime || "image/png",
         kind: "image",
       });
     }
 
     // 3. Explicit <a download> file links
-    const links = [...rootNode.querySelectorAll("a[download][href]")].filter(
-      (a) => !a.closest("[data-agenthud-cmd-bar='1']"),
+    const links = queryAllDeep(rootNode, "a[download][href]").filter(
+      (a) => !(a.closest && a.closest("[data-agenthud-cmd-bar='1']")) && !isInsideUserMessage(a),
     );
     for (const a of links) {
       const href = a.href || "";
-      if (!href || seenInNode.has(href)) continue;
-      if (dedupe && downloadedMediaUrls.has(href)) continue;
+      if (!href || alreadyHandled(href)) continue;
 
       const resolved = await resolveDownloadableUrl(href, "application/octet-stream");
       if (!resolved) continue;
-      seenInNode.add(href);
-      downloadedMediaUrls.add(href);
+      remember(href);
       idx += 1;
       const dlName = (a.getAttribute("download") || "").trim() || `muse_file_${Date.now()}_${idx}`;
       results.push({
@@ -582,13 +948,13 @@
     return results;
   }
 
-  async function collectGeneratedMedia(node, { dedupe = true } = {}) {
+  async function collectGeneratedMedia(node, { dedupe = true, skipUrls = null } = {}) {
     if (!node) return [];
-    const direct = await scanNodeForMedia(node, { dedupe });
+    const direct = await scanNodeForMedia(node, { dedupe, skipUrls });
     if (direct.length > 0) return direct;
     const container = resolveTurnMediaContainer(node);
     if (container && container !== node) {
-      return await scanNodeForMedia(container, { dedupe });
+      return await scanNodeForMedia(container, { dedupe, skipUrls });
     }
     return [];
   }
@@ -860,6 +1226,16 @@
         settleTimer = null;
       }
       isGenerating = true;
+      if (!turnMediaBaseline || Date.now() - baselineSetAt > 10000) {
+        turnMediaBaseline = snapshotMediaBaseline();
+        baselineSetAt = Date.now();
+      }
+      if (!activeTurnPromptText) {
+        activeTurnPromptText = (lastPromptText || getLastUserText() || "").slice(
+          0,
+          MAX_PREVIEW_CHARS,
+        );
+      }
       turnCounter += 1;
       activeTurnId = `turn_${Date.now()}_${turnCounter}`;
       const promptText = lastPromptText || getLastUserText();
@@ -940,61 +1316,86 @@
 
   async function finishActiveTurn() {
     isGenerating = false;
+    const assistantBefore = lastTurnBeforeSnapshot;
     lastTurnBeforeSnapshot = null;
     stopBackgroundTurnWatch();
 
-    const { node } = getLastAssistantNode();
-    const fullReply = node ? extractCleanNodeText(node) : "";
+    const tid = activeTurnId || `turn_${Date.now()}`;
+    activeTurnId = null;
+
+    // Muse may keep rendering the final bubbles and loading generated media
+    // after the stop button disappears. Wait for the output to settle first.
+    await settleTurnOutput(7000);
+
+    let fullReply = getAssistantReplyText();
+    if (assistantBefore && fullReply && fullReply === assistantBefore.text) {
+      // The selector still points at the previous turn; fall back to the text
+      // after the prompt instead of returning a stale reply.
+      const fallback = extractFallbackReplyText();
+      if (fallback) fullReply = fallback;
+    }
     lastAssistantSnapshot = fullReply
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, MAX_PREVIEW_CHARS);
-    const tid = activeTurnId || `turn_${Date.now()}`;
-    activeTurnId = null;
 
     let files = [];
-    if (node) {
-      const mediaRoot = resolveTurnMediaContainer(node) || node;
-      const hasIncompleteImg = [...mediaRoot.querySelectorAll("img")].some(
-        (img) => !img.complete,
-      );
-      if (hasIncompleteImg) {
-        await sleep(500);
-      }
-      let media = await collectGeneratedMedia(node, { dedupe: true });
-      if (media.length === 0 && !hasIncompleteImg) {
-        await sleep(500);
-        media = await collectGeneratedMedia(node, { dedupe: true });
-      }
-      if (media.length > 0) {
-        try {
-          const dlResp = await chrome.runtime.sendMessage({
-            type: "muse_download_media",
-            session_id: currentSessionId,
-            media,
-          });
-          if (dlResp?.ok && Array.isArray(dlResp.files)) {
-            files = dlResp.files;
-          }
-        } catch {
-          // ignore
-        }
-      }
+    try {
+      const media = await collectTurnMedia();
+      if (media.length > 0) files = await requestMediaDownload(media);
+    } catch {
+      files = [];
     }
 
+    const base = {
+      type: "session.turn.completed",
+      session_id: currentSessionId,
+      turn_id: tid,
+      title: currentTitle,
+    };
     const messageText = fullReply || (files.length > 0 ? "(Generated media)" : "");
 
-    await emitEvent(
-      {
-        type: "session.turn.completed",
-        session_id: currentSessionId,
-        turn_id: tid,
-        ...(messageText ? { message: messageText } : {}),
-        ...(files.length > 0 ? { files } : {}),
+    if (files.length > 0) {
+      await emitEvent(
+        {
+          ...base,
+          ...(messageText ? { message: messageText } : {}),
+          files,
+          final: true,
+        },
+        "idle",
+      );
+      startLateTurnWatch({
+        turnId: tid,
+        sessionId: currentSessionId,
         title: currentTitle,
-      },
-      "idle",
-    );
+        emittedText: fullReply,
+        files: [...files],
+        finalEmitted: true,
+        deadline: Date.now() + LATE_MEDIA_WATCH_MS,
+      });
+    } else {
+      // Media sometimes mounts a little after the text. Send a provisional
+      // completion and confirm (or enrich) it once the short watch window ends.
+      await emitEvent(
+        {
+          ...base,
+          ...(messageText ? { message: messageText } : {}),
+          final: false,
+        },
+        "idle",
+      );
+      startLateTurnWatch({
+        turnId: tid,
+        sessionId: currentSessionId,
+        title: currentTitle,
+        emittedText: fullReply,
+        files: [],
+        finalEmitted: false,
+        deadline: Date.now() + LATE_NO_MEDIA_WATCH_MS,
+      });
+    }
+    lastPromptText = "";
   }
 
   function stopBackgroundTurnWatch() {
@@ -1420,10 +1821,17 @@
     }
 
     lastTurnBeforeSnapshot = getAssistantSnapshot();
+    activeTurnPromptText = messageText
+      ? messageText.slice(0, MAX_PREVIEW_CHARS)
+      : "";
 
     if (attachments.length > 0) {
       await attachFilesToPage(attachments, composer);
     }
+
+    stopLateTurnWatch();
+    turnMediaBaseline = snapshotMediaBaseline();
+    baselineSetAt = Date.now();
 
     if (messageText) {
       lastPromptText = messageText.slice(0, MAX_PREVIEW_CHARS);

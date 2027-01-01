@@ -48,7 +48,7 @@ function loadAttachments(files) {
 const TOOLS = [
   {
     name: "muse_ask",
-    description: "把问题发给用户已登录的 Meta Muse 网页（muse.ai，经 Chrome 标签页），等待并取回它的文本回复。Muse 是网页 AI：适合需要 Muse 做研究、问答、写作或第二意见的任务。默认在当前/最佳 Muse 标签页发送；可用 session_id 指定会话，new_chat=true 新开一个 Muse 对话。可通过 files 参数上传本地文件。如果 wait_sec 秒内还没回复，会返回 pending 与 session_id；此时不要重发，改用 muse_reply 取回。",
+    description: "把问题发给用户已登录的 Meta Muse 网页（muse.ai，经 Chrome 标签页），等待并取回它的回复。Muse 是网页 AI：适合需要 Muse 做研究、问答、写作、生成图片或第二意见的任务。回复中的文本会返回；Muse 生成的图片/文件会被下载到本地并返回绝对路径，其中图片还会作为图片内容块直接返回（调用方应把图片或本地文件路径原样转发给用户）。默认在当前/最佳 Muse 标签页发送；可用 session_id 指定会话，new_chat=true 新开一个 Muse 对话。可通过 files 参数上传本地文件。如果 wait_sec 秒内还没回复，会返回 pending 与 session_id；此时不要重发，改用 muse_reply 取回。",
     inputSchema: {
       type: "object",
       properties: {
@@ -64,7 +64,7 @@ const TOOLS = [
   },
   {
     name: "muse_reply",
-    description: "取回某个 Muse 会话尚未完成的回复。若 Muse 还在生成，会最多等待 wait_sec 秒；返回已完成的回复或 pending 提示。session_id 来自 muse_ask 的 pending 结果或 muse_sessions。",
+    description: "取回某个 Muse 会话尚未完成的回复。若 Muse 还在生成，会最多等待 wait_sec 秒；返回已完成的文本回复、生成图片/文件的本地路径（图片同时作为图片内容块返回）或 pending 提示。调用方应把图片/文件原样转发给用户。session_id 来自 muse_ask 的 pending 结果或 muse_sessions。",
     inputSchema: {
       type: "object",
       properties: {
@@ -127,25 +127,83 @@ function formatStatus(st) {
   return lines.join("\n");
 }
 
+const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_INLINE_IMAGES = 8;
+
+function buildToolContent(result) {
+  if (typeof result === "string") {
+    return [{ type: "text", text: result }];
+  }
+  if (!result || typeof result !== "object") {
+    return [{ type: "text", text: String(result) }];
+  }
+  const content = [];
+  const text = typeof result.text === "string" ? result.text : "";
+  if (text) content.push({ type: "text", text });
+  const files = Array.isArray(result.files) ? result.files : [];
+  let attached = 0;
+  for (const file of files) {
+    if (attached >= MAX_INLINE_IMAGES) break;
+    const filePath = file && typeof file.path === "string" ? file.path : "";
+    if (!filePath) continue;
+    const mime = String(file.mime || mimeForFile(filePath)).toLowerCase();
+    if (!mime.startsWith("image/")) continue;
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size <= 0 || st.size > MAX_INLINE_IMAGE_BYTES) continue;
+      content.push({
+        type: "image",
+        data: fs.readFileSync(filePath).toString("base64"),
+        mimeType: mime,
+      });
+      attached += 1;
+    } catch {
+      // The path stays in the text; the file may have been moved.
+    }
+  }
+  if (attached > 0) {
+    content.unshift({
+      type: "text",
+      text: `已将 ${attached} 张生成图片作为图片内容块返回；下方本地文件路径可直接作为附件转发。`,
+    });
+  }
+  if (content.length === 0) content.push({ type: "text", text: "" });
+  return content;
+}
+
+function isUnknownMethodError(err) {
+  return /未知方法|unknown method/i.test(String(err?.message || err));
+}
+
+async function askOrReply(method, params) {
+  try {
+    return await bridge.rpcLocal(`${method}_v2`, params);
+  } catch (err) {
+    if (!isUnknownMethodError(err)) throw err;
+    // A bridge started by an older plugin version only supports the string methods.
+    return await bridge.rpcLocal(method, params);
+  }
+}
+
 async function callTool(name, args) {
   try {
     if (name === "muse_ask") {
       const attachments = loadAttachments(args?.files);
-      const result = await bridge.rpcLocal("ask", {
+      const result = await askOrReply("ask", {
         prompt: args?.prompt,
         session_id: args?.session_id,
         new_chat: args?.new_chat,
         wait_sec: args?.wait_sec,
         attachments,
       });
-      return { content: [{ type: "text", text: String(result) }] };
+      return { content: buildToolContent(result) };
     }
     if (name === "muse_reply") {
-      const result = await bridge.rpcLocal("reply", {
+      const result = await askOrReply("reply", {
         session_id: args?.session_id,
         wait_sec: args?.wait_sec,
       });
-      return { content: [{ type: "text", text: String(result) }] };
+      return { content: buildToolContent(result) };
     }
     if (name === "muse_sessions") {
       const rows = await bridge.rpcLocal("sessions", {});
