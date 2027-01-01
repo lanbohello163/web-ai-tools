@@ -24,9 +24,9 @@ lanbohello163/web-ai-tools
 
 三个 Chrome 扩展是独立的，只需要安装你会用到的平台。Mira 插件设置中有 **「使用说明与 Chrome 扩展」** 页面，里面有三个下载按钮和步骤；也可以直接从这里下载：
 
-- [Muse 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.7/muse-extension.zip)
-- [Gemini 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.7/gemini-extension.zip)
-- [ChatGPT 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.7/chatgpt-extension.zip)
+- [Muse 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.8/muse-extension.zip)
+- [Gemini 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.8/gemini-extension.zip)
+- [ChatGPT 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.8/chatgpt-extension.zip)
 
 安装步骤：
 
@@ -53,7 +53,7 @@ lanbohello163/web-ai-tools
 
 Muse 生成图片或文件后，`muse_ask` / `muse_reply` 会把生成结果下载到 Chrome 下载目录的 `agent-hud/muse-web-tool/<session>/` 下，并返回本地绝对路径；图片还会作为 MCP 图片内容块直接返回给调用方。调用方应当把这些图片或文件原样转发给用户，无需再打开网页手工下载。
 
-更新到带修复的 Muse 扩展（0.0.2）后，请到 `chrome://extensions` 点该扩展的刷新按钮，并新开一个助手会话让 MCP 服务加载新版本。
+更新到带修复的 Muse 扩展（0.0.3）后，请到 `chrome://extensions` 点该扩展的刷新按钮，并新开一个助手会话让 MCP 服务加载新版本。
 
 ## 传文件
 

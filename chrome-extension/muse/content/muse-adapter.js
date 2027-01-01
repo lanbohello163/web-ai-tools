@@ -107,6 +107,7 @@
   let backgroundWatchUntil = 0;
   let lastTurnBeforeSnapshot = null;
   let turnMediaBaseline = null;
+  let turnMediaBaselineNodes = new WeakSet();
   let baselineSetAt = 0;
   let activeTurnPromptText = "";
   let lateTurnWatch = null;
@@ -303,16 +304,19 @@
 
   function snapshotMediaBaseline() {
     const keys = new Set();
+    turnMediaBaselineNodes = new WeakSet();
     const root = getConversationRoot();
     if (!root) return keys;
     for (const el of queryAllDeep(root, "img, video, a[download]")) {
+      turnMediaBaselineNodes.add(el);
       if (isInsideUserMessage(el)) continue;
       const key = elementMediaKey(el);
       if (key) keys.add(key);
     }
     for (const el of queryAllDeep(root, "*")) {
-      if (isInsideUserMessage(el)) continue;
       const bg = backgroundImageUrl(el);
+      if (bg) turnMediaBaselineNodes.add(el);
+      if (isInsideUserMessage(el)) continue;
       if (bg && /^(?:https?:|blob:|data:)/i.test(bg)) keys.add(bg);
     }
     return keys;
@@ -373,6 +377,7 @@
     if (!root) return 0;
     let count = 0;
     for (const el of queryAllDeep(root, "img, video, a[download]")) {
+      if (turnMediaBaselineNodes.has(el)) continue;
       if (isInsideUserMessage(el)) continue;
       const key = elementMediaKey(el);
       if (!key) continue;
@@ -423,6 +428,7 @@
         await scanNodeForMedia(root, {
           dedupe: true,
           skipUrls: skip,
+          skipNodes: turnMediaBaselineNodes,
           mark: true,
           scanLazyVideos: false,
         }),
@@ -788,7 +794,7 @@
 
   async function scanNodeForMedia(
     rootNode,
-    { dedupe = true, skipUrls = null, mark = true, scanLazyVideos = true } = {},
+    { dedupe = true, skipUrls = null, skipNodes = null, mark = true, scanLazyVideos = true } = {},
   ) {
     if (!rootNode) return [];
     const results = [];
@@ -818,7 +824,10 @@
 
     // 1. Direct <video> / <video> source[src]
     const videos = queryAllDeep(rootNode, "video").filter(
-      (v) => !(v.closest && v.closest("[data-agenthud-cmd-bar='1']")) && !isInsideUserMessage(v),
+      (v) =>
+        !(skipNodes && skipNodes.has(v)) &&
+        !(v.closest && v.closest("[data-agenthud-cmd-bar='1']")) &&
+        !isInsideUserMessage(v),
     );
     for (const video of videos) {
       const sourceEl = video.querySelector("source[src]");
@@ -870,6 +879,7 @@
     // 2. Generated <img> elements (natural/rendered size >= 64px; also covers images that are still loading)
     const imgs = queryAllDeep(rootNode, "img").filter(
       (img) =>
+        !(skipNodes && skipNodes.has(img)) &&
         !(img.closest && img.closest("[data-agenthud-cmd-bar='1']")) &&
         !isInsideUserMessage(img) &&
         !skipPosterImgs.has(img),
@@ -901,6 +911,7 @@
 
     // 2b. Generated image previews rendered as CSS background-image
     for (const el of queryAllDeep(rootNode, "*")) {
+      if (skipNodes && skipNodes.has(el)) continue;
       if (el.closest && el.closest("[data-agenthud-cmd-bar='1']")) continue;
       if (isInsideUserMessage(el)) continue;
       const raw = backgroundImageUrl(el);
@@ -926,7 +937,10 @@
 
     // 3. Explicit <a download> file links
     const links = queryAllDeep(rootNode, "a[download][href]").filter(
-      (a) => !(a.closest && a.closest("[data-agenthud-cmd-bar='1']")) && !isInsideUserMessage(a),
+      (a) =>
+        !(skipNodes && skipNodes.has(a)) &&
+        !(a.closest && a.closest("[data-agenthud-cmd-bar='1']")) &&
+        !isInsideUserMessage(a),
     );
     for (const a of links) {
       const href = a.href || "";
