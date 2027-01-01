@@ -1,5 +1,7 @@
 # Web AI Tools
 
+<img src="pro.mira/assets/icon.webp" width="112" alt="Web AI Tools logo" />
+
 一个 Mira 插件，把 **Meta Muse、Google Gemini、ChatGPT（含 Dot）** 三套网页 AI 作为工具提供给现有助手。助手继续使用自己的模型和工具，只在需要时调用网页版 AI。
 
 ## 安装插件
