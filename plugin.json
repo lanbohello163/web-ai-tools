@@ -1,6 +1,6 @@
 {
   "name": "web-ai-tools",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "One Mira plugin for Muse, Gemini and ChatGPT (including Dot) web tools. Includes three MCP servers, a complete usage & Chrome-extension installer page, and three optional Chrome extensions users install only when needed.",
   "extensions": {
     "pro.mira": {
@@ -30,7 +30,24 @@
         ]
       },
       "icon": "pro.mira/assets/icon.webp",
-      "cover": "pro.mira/assets/cover.webp"
+      "cover": "pro.mira/assets/cover.webp",
+      "screenshots": [
+        {
+          "src": "pro.mira/assets/shot-1.png",
+          "caption": "Check the bridge connection from the Chrome extension popup (Muse shown).",
+          "captionZh": "在 Chrome 扩展弹窗里查看桥接状态，确认已与 Muse 工具连接。"
+        },
+        {
+          "src": "pro.mira/assets/shot-2.png",
+          "caption": "Ask Gemini to generate an image from Mira; the reply returns the file path and a preview.",
+          "captionZh": "在 Mira 里直接让 Gemini 生成图片，回复会带回生成文件的路径和预览。"
+        },
+        {
+          "src": "pro.mira/assets/shot-3.png",
+          "caption": "View and refine the generated image in Gemini (2027 New Year greeting card example).",
+          "captionZh": "Gemini 生成的图片可在网页中查看和继续修改（2027 新年贺卡示例）。"
+        }
+      ]
     }
   }
 }
