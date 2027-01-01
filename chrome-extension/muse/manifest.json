@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Muse Web Tool Bridge",
+  "version": "0.0.1",
+  "description": "Let the Muse Web Tool Mira plugin ask Meta Muse (muse.ai) through your logged-in Chrome tab. Connects to a local WebSocket bridge (127.0.0.1:17899).",
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms",
+    "scripting",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://muse.ai/*",
+    "http://127.0.0.1/*"
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Muse Web Tool",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://muse.ai/*"
+      ],
+      "js": [
+        "content/muse-adapter.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

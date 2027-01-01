@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Muse Web Tool</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div class="brand">
+          <img src="../icons/icon-48.png" alt="Muse Web Tool" class="logo" />
+          <div>
+            <h1>Muse Web Tool</h1>
+            <p class="subtitle">Mira plugin · Chrome bridge</p>
+          </div>
+        </div>
+        <span id="overall-badge" class="pill pill-muted">Checking…</span>
+      </header>
+
+      <section class="card">
+        <div class="row">
+          <span class="label">Bridge</span>
+          <span id="native-status" class="value">—</span>
+        </div>
+        <div class="row">
+          <span class="label">Status</span>
+          <span id="hud-status" class="value">—</span>
+        </div>
+        <div class="row" id="error-row" hidden>
+          <span class="label">Detail</span>
+          <span id="error-text" class="value value-error"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <h2>Open Muse Tabs</h2>
+          <span id="tab-count" class="count">0</span>
+        </div>
+        <ul id="sessions-list" class="sessions-list">
+          <li class="empty">No open muse.ai tabs</li>
+        </ul>
+      </section>
+
+      <section class="actions">
+        <button id="btn-ping" type="button" class="btn btn-primary btn-wide">Test Connection</button>
+        <button id="btn-reconnect" type="button" class="btn">Reconnect</button>
+        <button id="btn-focus" type="button" class="btn">Focus Tab</button>
+      </section>
+
+      <footer class="footer">
+        <span id="toast" class="toast" role="status" aria-live="polite"></span>
+      </footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

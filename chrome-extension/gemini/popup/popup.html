@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gemini Web Tool</title>
+<style>
+  body { margin: 0; padding: 14px; width: 340px; background: #0f172a; color: #e2e8f0; font: 13px/1.5 system-ui, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  h1 { font-size: 15px; margin: 0; font-weight: 650; }
+  .sub { color: #94a3b8; font-size: 11px; }
+  .badge { border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600; background: #334155; color: #cbd5e1; }
+  .ok { background: #064e3b; color: #6ee7b7; }
+  .warn { background: #78350f; color: #fcd34d; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+  .label { color: #94a3b8; }
+  .value { text-align: right; word-break: break-word; }
+  .sessions { list-style: none; padding: 0; margin: 0; max-height: 210px; overflow: auto; }
+  .sessions li { padding: 7px 8px; border-radius: 7px; cursor: pointer; border: 1px solid transparent; }
+  .sessions li:hover { background: #273449; border-color: #3b4a61; }
+  .s-title { font-weight: 600; }
+  .s-meta { font-size: 11px; color: #94a3b8; word-break: break-all; }
+  .empty { color: #64748b; }
+  .actions { display: flex; gap: 8px; }
+  button { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid #475569; background: #273449; color: #e2e8f0; cursor: pointer; font-size: 12px; }
+  button:hover { background: #334155; }
+  button:disabled { opacity: .5; cursor: default; }
+  .toast { min-height: 18px; margin-top: 8px; color: #94a3b8; font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Gemini Web Tool</h1><div class="sub">Mira plugin · Chrome bridge</div></div>
+  <span id="badge" class="badge">Checking…</span>
+</header>
+<div class="card">
+  <div class="row"><span class="label">本机桥接</span><span id="bridge" class="value">—</span></div>
+  <div class="row"><span class="label">状态</span><span id="status" class="value">—</span></div>
+  <div class="row" id="error-row" hidden><span class="label">详情</span><span id="error" class="value"></span></div>
+</div>
+<div class="card">
+  <div class="row" style="margin-bottom:6px"><span class="label">打开的标签页</span><span id="count">0</span></div>
+  <ul id="sessions" class="sessions"><li class="empty">没有打开的标签页</li></ul>
+</div>
+<div class="actions">
+  <button id="ping" type="button">刷新</button>
+  <button id="reconnect" type="button">重连</button>
+</div>
+<div id="toast" class="toast"></div>
+<script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Web AI Tools · 安装 Chrome 扩展</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 22px; background: var(--background, #fff); color: var(--foreground, #111); font: 14px/1.65 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 26px 0 8px; }
+  p { margin: 8px 0; color: var(--muted-foreground, #555); }
+  .note { padding: 12px 14px; border: 1px solid var(--border, #d9d9d9); border-radius: 12px; background: var(--card, #f7f7f7); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 12px; }
+  .card { border: 1px solid var(--border, #d9d9d9); border-radius: 14px; padding: 14px; background: var(--card, #fafafa); display: flex; flex-direction: column; gap: 8px; }
+  .card h3 { margin: 0; font-size: 15px; }
+  .card .site { font-size: 12px; color: var(--muted-foreground, #666); }
+  .card p { flex: 1; margin: 0; font-size: 13px; }
+  button { border: 0; border-radius: 9px; padding: 9px 12px; background: var(--primary, #2f6fed); color: var(--primary-foreground, #fff); cursor: pointer; font-weight: 600; font-size: 13px; }
+  button.secondary { background: transparent; color: var(--foreground, #111); border: 1px solid var(--border, #aaa); }
+  button:hover { filter: brightness(1.06); }
+  a { color: var(--primary, #2f6fed); }
+  ol { margin: 8px 0; padding-left: 22px; color: var(--muted-foreground, #444); }
+  li { margin: 4px 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; background: color-mix(in srgb, var(--card, #eee) 80%, transparent); padding: 1px 5px; border-radius: 5px; }
+  .status { min-height: 20px; color: var(--muted-foreground, #666); font-size: 12px; margin-top: 8px; }
+  .small { font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>安装 Chrome 扩展</h1>
+  <p>这个 Mira 插件已经包含 Muse、Gemini、ChatGPT 三个 MCP 服务。Chrome 扩展需要单独安装：<strong>只需要装你会用到的平台</strong>，不用的可以不装。</p>
+  <div class="note">安装完扩展后，在 Chrome 的 <code>chrome://extensions</code> 中确认扩展已启用。三个扩展各自独立，名称以 <strong>Web Tool Bridge</strong> 结尾。</div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Muse Web Tool Bridge</h3>
+      <div class="site">muse.ai</div>
+      <p>让助手调用 Meta Muse 网页版，适合研究、问答和写作。</p>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.0/muse-extension.zip">下载 Muse 扩展 ZIP</button>
+    </div>
+    <div class="card">
+      <h3>Gemini Web Tool Bridge</h3>
+      <div class="site">gemini.google.com</div>
+      <p>让助手调用 Google Gemini 网页版；支持上传本地文件。</p>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.0/gemini-extension.zip">下载 Gemini 扩展 ZIP</button>
+    </div>
+    <div class="card">
+      <h3>ChatGPT Web Tool Bridge</h3>
+      <div class="site">chatgpt.com（含 Dot）</div>
+      <p>让助手调用 ChatGPT 和 ChatGPT Dot；支持上传本地文件。</p>
+      <button data-url="https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.0/chatgpt-extension.zip">下载 ChatGPT 扩展 ZIP</button>
+    </div>
+  </div>
+
+  <h2>安装步骤</h2>
+  <ol>
+    <li>点上面的按钮下载需要的扩展 ZIP，并解压到一个固定目录。</li>
+    <li>打开 Chrome 的 <code>chrome://extensions</code>，打开右上角「开发者模式」。</li>
+    <li>点「加载已解压的扩展程序」，选择解压后的目录（该目录里应直接看到 <code>manifest.json</code>）。</li>
+    <li>确认扩展启用，并打开或刷新对应的网站标签页，例如 <code>gemini.google.com</code> 或 <code>chatgpt.com</code>。</li>
+    <li>新开一个启用了 Web AI Tools 插件的助手会话，让助手调用 <code>muse_status</code> / <code>gemini_status</code> / <code>chatgpt_status</code> 检查连接。</li>
+  </ol>
+
+  <div class="note small">
+    更新扩展时，重新下载最新 ZIP、覆盖解压目录，然后在 <code>chrome://extensions</code> 点该扩展的刷新按钮。
+    也可以直接查看 <a href="https://github.com/lanbohello163/web-ai-tools/releases/tag/v0.2.0" target="_blank" rel="noreferrer">GitHub Release 页面</a>。
+  </div>
+
+  <p class="small">如果只需要某个平台，可在 Mira 的插件/MCP 列表中把另外两个 MCP 服务关掉；这不影响三个扩展各自独立安装。需要更大文件（超过 8 MB）时，请直接在对应网页的输入框里手动附加。</p>
+  <div id="status" class="status"></div>
+</div>
+<script>
+  document.querySelectorAll("button[data-url]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var url = btn.getAttribute("data-url");
+      try {
+        if (window.space && window.space.ui && window.space.ui.openExternal) {
+          window.space.ui.openExternal(url);
+          document.getElementById("status").textContent = "已打开下载链接：" + url;
+        } else {
+          window.open(url, "_blank", "noopener");
+        }
+      } catch (err) {
+        document.getElementById("status").textContent = "打开链接失败：" + (err && err.message ? err.message : err);
+      }
+    });
+  });
+</script>
+</body>
+</html>

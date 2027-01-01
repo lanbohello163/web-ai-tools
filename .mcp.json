@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "muse-web": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/muse/mcp.mjs"
+      ]
+    },
+    "gemini-web": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/gemini/mcp.mjs"
+      ]
+    },
+    "chatgpt-web": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/chatgpt/mcp.mjs"
+      ]
+    }
+  }
+}
