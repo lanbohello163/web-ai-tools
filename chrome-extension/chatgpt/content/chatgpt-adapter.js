@@ -76,6 +76,14 @@
   const CHATGPT_LATE_MEDIA_MS = 10000;
   let chatGptLateWatch = null;
   let chatGptLateTimer = null;
+  let turnBaselineAssistantKey = null;
+  let turnBaselineAssistantText = "";
+  let turnStartedAt = 0;
+  let chatGptBaselineNodes = new WeakSet();
+  let chatGptBaselineUrls = new Set();
+  let chatGptBaselineAt = 0;
+  let lastTurnContentSig = "";
+  let lastTurnContentSince = 0;
 
   function isElementVisible(el) {
     if (!el || !el.isConnected) {
@@ -727,7 +735,7 @@
       }
 
       let message = assistantNode ? extractPreferredAssistantText(assistantNode) : "";
-      if (!message) {
+      if (!message && !assistantNode) {
         const parts = [];
         const seenTexts = new Set();
         for (const target of targets) {
@@ -785,6 +793,181 @@
     }
 
     return result;
+  }
+
+  function chatGptElementMediaKey(el) {
+    if (!el) return "";
+    if (el.tagName === "IMG") return el.currentSrc || el.src || "";
+    if (el.tagName === "VIDEO") {
+      const sourceEl = el.querySelector && el.querySelector("source[src]");
+      return el.currentSrc || el.src || (sourceEl && sourceEl.src) || "";
+    }
+    if (el.tagName === "A") return el.href || "";
+    return "";
+  }
+
+  function chatGptBackgroundImageUrl(el) {
+    try {
+      const bg = getComputedStyle(el).backgroundImage || "";
+      const m = bg.match(/url\((?:"|')?(.*?)(?:"|')?\)/);
+      return m && m[1] ? m[1] : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function chatGptIsUserSideElement(el) {
+    if (!el || !el.closest) return false;
+    return Boolean(
+      el.closest(
+        '[data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-role="user"], .user-query-container, user-query',
+      ),
+    );
+  }
+
+  function captureChatGptMediaBaseline() {
+    chatGptBaselineNodes = new WeakSet();
+    const urls = new Set();
+    for (const el of document.querySelectorAll("img, video, a[download]")) {
+      chatGptBaselineNodes.add(el);
+      if (chatGptIsUserSideElement(el)) continue;
+      const key = chatGptElementMediaKey(el);
+      if (key) urls.add(key);
+    }
+    for (const el of document.querySelectorAll("*")) {
+      const bg = chatGptBackgroundImageUrl(el);
+      if (bg) chatGptBaselineNodes.add(el);
+      if (chatGptIsUserSideElement(el)) continue;
+      if (bg && /^(?:https?:|blob:|data:)/i.test(bg)) urls.add(bg);
+    }
+    chatGptBaselineUrls = urls;
+    chatGptBaselineAt = Date.now();
+  }
+
+  function chatGptIsNewMediaElement(el) {
+    if (!el || chatGptBaselineNodes.has(el)) return false;
+    if (el.closest && el.closest('[data-agenthud-bar="true"]')) return false;
+    if (chatGptIsUserSideElement(el)) return false;
+    const key = chatGptElementMediaKey(el);
+    if (!key || chatGptBaselineUrls.has(key)) return false;
+    return true;
+  }
+
+  function chatGptHasNewDocumentMedia() {
+    for (const el of document.querySelectorAll("img, video, a[download]")) {
+      if (!chatGptIsNewMediaElement(el)) continue;
+      if (el.tagName === "IMG") {
+        const src = el.currentSrc || el.src || "";
+        if (!src || isLikelyAvatarOrIcon(el, src)) continue;
+        const rect = el.getBoundingClientRect();
+        const w = el.naturalWidth || el.width || rect.width || 0;
+        const h = el.naturalHeight || el.height || rect.height || 0;
+        if (w < 64 || (h > 0 && h < 64)) continue;
+        return true;
+      }
+      if (el.tagName === "VIDEO" && chatGptElementMediaKey(el)) return true;
+      if (el.tagName === "A" && el.href) return true;
+    }
+    return false;
+  }
+
+  async function collectChatGptNewDocumentMedia() {
+    const results = [];
+    const seen = new Set();
+    const push = (item) => {
+      if (!item || !item.url || seen.has(item.url)) return;
+      seen.add(item.url);
+      results.push(item);
+    };
+    for (const el of document.querySelectorAll("img")) {
+      if (!chatGptIsNewMediaElement(el)) continue;
+      const src = el.currentSrc || el.src || "";
+      if (!src || isLikelyAvatarOrIcon(el, src)) continue;
+      const rect = el.getBoundingClientRect();
+      const w = el.naturalWidth || el.width || rect.width || 0;
+      const h = el.naturalHeight || el.height || rect.height || 0;
+      if (w < 64 || (h > 0 && h < 64)) continue;
+      const resolved = await resolveMediaUrl(src);
+      if (!resolved) continue;
+      push({
+        url: resolved.url,
+        name: (el.getAttribute("alt") || "").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 48) || "",
+        mime: resolved.mime || "image/png",
+        kind: "image",
+      });
+    }
+    for (const el of document.querySelectorAll("video")) {
+      if (!chatGptIsNewMediaElement(el)) continue;
+      const src = chatGptElementMediaKey(el);
+      if (!src) continue;
+      const resolved = await resolveMediaUrl(src);
+      if (!resolved) continue;
+      push({ url: resolved.url, name: "", mime: resolved.mime || "video/mp4", kind: "video" });
+    }
+    for (const el of document.querySelectorAll("a[download][href]")) {
+      if (!chatGptIsNewMediaElement(el)) continue;
+      const href = el.href || "";
+      if (!href) continue;
+      const resolved = await resolveMediaUrl(href);
+      if (!resolved) continue;
+      push({
+        url: resolved.url,
+        name: (el.getAttribute("download") || el.textContent || "").trim().slice(0, 80),
+        mime: resolved.mime || "application/octet-stream",
+        kind: "file",
+      });
+    }
+    for (const el of document.querySelectorAll("*")) {
+      if (chatGptBaselineNodes.has(el)) continue;
+      if (el.closest && el.closest('[data-agenthud-bar="true"]')) continue;
+      if (chatGptIsUserSideElement(el)) continue;
+      const raw = chatGptBackgroundImageUrl(el);
+      if (!raw || !/^(?:https?:|blob:|data:)/i.test(raw)) continue;
+      if (chatGptBaselineUrls.has(raw)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 128 || rect.height < 128) continue;
+      const meta = `${el.className || ""} ${raw}`;
+      if (/\b(?:avatar|favicon|emoji|profile-pic|user-icon|logo|icon)\b/i.test(meta)) continue;
+      const resolved = await resolveMediaUrl(raw);
+      if (!resolved) continue;
+      push({ url: resolved.url, name: "", mime: resolved.mime || "image/png", kind: "image" });
+    }
+    return results;
+  }
+
+  function chatGptContentSignature(assistant) {
+    const text = assistant ? extractPreferredAssistantText(assistant.node) : "";
+    let raw = "";
+    for (const el of document.querySelectorAll("img, video, a[download]")) {
+      if (!chatGptIsNewMediaElement(el)) continue;
+      raw += "|" + chatGptElementMediaKey(el);
+    }
+    return `${text.length}:${text.slice(-80)}|${raw.length}:${raw.slice(0, 60)}`;
+  }
+
+  function chatGptAssistantHasContent(node) {
+    if (!node) return false;
+    const text = extractPreferredAssistantText(node);
+    if (text && text.trim()) return true;
+    if (!node.querySelectorAll) return false;
+    for (const img of node.querySelectorAll("img")) {
+      if (img.closest && img.closest('[data-agenthud-bar="true"]')) continue;
+      const src = img.currentSrc || img.src || "";
+      if (!src) continue;
+      const rect = img.getBoundingClientRect();
+      const w = img.naturalWidth || img.width || rect.width || 0;
+      const h = img.naturalHeight || img.height || rect.height || 0;
+      if (w >= 64 && h >= 64) return true;
+    }
+    for (const video of node.querySelectorAll("video")) {
+      if (video.closest && video.closest('[data-agenthud-bar="true"]')) continue;
+      const src = video.currentSrc || video.src || video.querySelector("source[src]")?.src || "";
+      if (src) return true;
+    }
+    for (const link of node.querySelectorAll("a[download][href]")) {
+      if (link.href) return true;
+    }
+    return false;
   }
 
   function findNewestAssistant(nodes) {
@@ -862,15 +1045,28 @@
         return;
       }
       const nodes = getMessageNodes();
-      const newestAssistant = findNewestAssistant(nodes);
+      const latestAssistant = findNewestAssistant(nodes);
+      const newestAssistant =
+        latestAssistant && latestAssistant.key !== st.baselineAssistantKey ? latestAssistant : null;
       let collected = { message: "", media: [] };
-      try {
-        collected = await collectTurnReplyAndMedia(nodes, newestAssistant);
-      } catch {
-        collected = { message: "", media: [] };
+      if (newestAssistant) {
+        try {
+          collected = await collectTurnReplyAndMedia(nodes, newestAssistant);
+        } catch {
+          collected = { message: "", media: [] };
+        }
       }
-      const text = collected.message === "(Generated media)" ? "" : collected.message || "";
-      const newMedia = (collected.media || []).filter((m) => m && m.url && !st.mediaUrls.has(m.url));
+      let text = collected.message === "(Generated media)" ? "" : collected.message || "";
+      if (text && st.baselineAssistantText && text.trim() === st.baselineAssistantText.trim()) text = "";
+      let combinedMedia = collected.media || [];
+      try {
+        const extraMedia = await collectChatGptNewDocumentMedia();
+        const known = new Set(combinedMedia.map((m) => m.url));
+        combinedMedia = [...combinedMedia, ...extraMedia.filter((m) => !known.has(m.url))];
+      } catch {
+        // ignore
+      }
+      const newMedia = combinedMedia.filter((m) => m && m.url && !st.mediaUrls.has(m.url));
       for (const m of newMedia) st.mediaUrls.add(m.url);
       const now = Date.now();
       const textChanged = Boolean(text) && text !== st.emittedText;
@@ -913,19 +1109,38 @@
     chatGptLateTimer = setTimeout(() => { void tick(); }, 600);
   }
 
-  async function finishChatGptTurn({ turnId, sessionId }) {
+  async function finishChatGptTurn({ turnId, sessionId, baselineAssistantKey = null, baselineAssistantText = "" }) {
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 30000) {
+      const waitNodes = getMessageNodes();
+      const waitAssistant = findNewestAssistant(waitNodes);
+      if (waitAssistant && waitAssistant.key !== baselineAssistantKey) break;
+      if (chatGptHasNewDocumentMedia()) break;
+      await sleep(300);
+    }
     await settleChatGptOutput(7000);
     const nodes = getMessageNodes();
-    const newestAssistant = findNewestAssistant(nodes);
+    let newestAssistant = findNewestAssistant(nodes);
+    if (!newestAssistant || newestAssistant.key === baselineAssistantKey) newestAssistant = null;
     let collected = { message: "", media: [] };
-    try {
-      collected = await collectTurnReplyAndMedia(nodes, newestAssistant);
-    } catch {
-      collected = { message: "", media: [] };
+    if (newestAssistant) {
+      try {
+        collected = await collectTurnReplyAndMedia(nodes, newestAssistant);
+      } catch {
+        collected = { message: "", media: [] };
+      }
     }
     const rawMessage = collected.message || "";
-    const text = rawMessage === "(Generated media)" ? "" : rawMessage;
-    const media = collected.media || [];
+    let text = rawMessage === "(Generated media)" ? "" : rawMessage;
+    if (text && baselineAssistantText && text.trim() === baselineAssistantText.trim()) text = "";
+    let media = collected.media || [];
+    try {
+      const extraMedia = await collectChatGptNewDocumentMedia();
+      const known = new Set(media.map((m) => m.url));
+      media = [...media, ...extraMedia.filter((m) => !known.has(m.url))];
+    } catch {
+      // ignore; turn-scoped media is still used
+    }
     const message = text || (media.length > 0 ? "(Generated media)" : "");
     const base = {
       type: "session.turn.completed",
@@ -941,6 +1156,8 @@
         finalEmitted: true,
         deadline: Date.now() + CHATGPT_LATE_MEDIA_MS,
         mediaUrls: new Set(media.map((m) => m.url)),
+        baselineAssistantKey,
+        baselineAssistantText,
       });
     } else {
       await emitEvent({ ...base, ...(message ? { message } : {}), final: false }, []);
@@ -951,6 +1168,8 @@
         finalEmitted: false,
         deadline: Date.now() + CHATGPT_LATE_NO_MEDIA_MS,
         mediaUrls: new Set(),
+        baselineAssistantKey,
+        baselineAssistantText,
       });
     }
   }
@@ -1137,6 +1356,12 @@
     if (newestUser && newestUser.key !== lastUserMessageKey) {
       lastUserMessageKey = newestUser.key;
       awaitingTurnStartUntil = 0;
+      if (!chatGptBaselineAt || Date.now() - chatGptBaselineAt > 10000) captureChatGptMediaBaseline();
+      turnBaselineAssistantKey = lastAssistantMessageKey;
+      turnBaselineAssistantText = newestAssistant ? extractPreferredAssistantText(newestAssistant.node) : "";
+      turnStartedAt = Date.now();
+      lastTurnContentSig = "";
+      lastTurnContentSince = 0;
       turnCounter += 1;
       currentTurnId = `turn_${Date.now()}_${turnCounter}`;
       isStreaming = true;
@@ -1152,6 +1377,13 @@
 
     if (streamingNow && !isStreaming) {
       awaitingTurnStartUntil = 0;
+      if (!turnStartedAt || Date.now() - turnStartedAt > 180000) {
+        turnBaselineAssistantKey = lastAssistantMessageKey;
+        turnBaselineAssistantText = newestAssistant ? extractPreferredAssistantText(newestAssistant.node) : "";
+        turnStartedAt = Date.now();
+        lastTurnContentSig = "";
+        lastTurnContentSince = 0;
+      }
       isStreaming = true;
       if (!currentTurnId) {
         turnCounter += 1;
@@ -1166,23 +1398,55 @@
       return;
     }
 
-    if (!streamingNow && isStreaming) {
-      isStreaming = false;
-      ensureStreamingPoll();
-      const completedTurnId = currentTurnId || `turn_${Date.now()}`;
-      currentTurnId = null;
-      if (newestAssistant) {
-        lastAssistantMessageKey = newestAssistant.key;
-        downloadedMediaKeys.add(newestAssistant.key);
+    const newReplyAssistant =
+      newestAssistant && newestAssistant.key !== turnBaselineAssistantKey ? newestAssistant : null;
+    const hasReplyContent =
+      (newReplyAssistant ? chatGptAssistantHasContent(newReplyAssistant.node) : false) ||
+      chatGptHasNewDocumentMedia();
+    if (isStreaming) {
+      if (hasReplyContent) {
+        const sig = chatGptContentSignature(newReplyAssistant);
+        if (!sig || sig !== lastTurnContentSig) {
+          lastTurnContentSig = sig;
+          lastTurnContentSince = Date.now();
+        }
+      } else {
+        lastTurnContentSig = "";
+        lastTurnContentSince = 0;
       }
-      void finishChatGptTurn({ turnId: completedTurnId, sessionId: currentSessionId });
-    } else if (!streamingNow && newestAssistant && newestAssistant.key !== lastAssistantMessageKey) {
+    }
+    const forcedComplete =
+      hasReplyContent && lastTurnContentSince > 0 && Date.now() - lastTurnContentSince >= 8000;
+    if (isStreaming && (!streamingNow || forcedComplete)) {
+      if ((!newReplyAssistant || !hasReplyContent) && Date.now() - turnStartedAt < 180000) {
+        // The user message is in the DOM but no real assistant reply (text, image, video or file) exists yet.
+        ensureStreamingPoll();
+      } else {
+        isStreaming = false;
+        ensureStreamingPoll();
+        const completedTurnId = currentTurnId || `turn_${Date.now()}`;
+        currentTurnId = null;
+        const baselineKey = turnBaselineAssistantKey;
+        const baselineText = turnBaselineAssistantText;
+        if (newestAssistant) {
+          lastAssistantMessageKey = newestAssistant.key;
+          downloadedMediaKeys.add(newestAssistant.key);
+        }
+        turnBaselineAssistantKey = null;
+        turnBaselineAssistantText = "";
+        turnStartedAt = 0;
+        lastTurnContentSig = "";
+        lastTurnContentSince = 0;
+        void finishChatGptTurn({ turnId: completedTurnId, sessionId: currentSessionId, baselineAssistantKey: baselineKey, baselineAssistantText: baselineText });
+      }
+    } else if (!streamingNow && !isStreaming && newestAssistant && newestAssistant.key !== lastAssistantMessageKey) {
       // Proactive update pushed without a preceding user turn (common in ChatGPT Dot).
+      const baselineKey = lastAssistantMessageKey;
       lastAssistantMessageKey = newestAssistant.key;
       turnCounter += 1;
       const proactiveTurnId = `turn_${Date.now()}_${turnCounter}`;
       downloadedMediaKeys.add(newestAssistant.key);
-      void finishChatGptTurn({ turnId: proactiveTurnId, sessionId: currentSessionId });
+      void finishChatGptTurn({ turnId: proactiveTurnId, sessionId: currentSessionId, baselineAssistantKey: baselineKey, baselineAssistantText: "" });
     } else if (isStreaming || Date.now() < awaitingTurnStartUntil) {
       ensureStreamingPoll();
     }
@@ -1577,6 +1841,7 @@
     }
 
     stopChatGptLateWatch();
+    captureChatGptMediaBaseline();
 
     // Wait briefly for ProseMirror/React to enable the Send button.
     let sendBtn = null;

@@ -146,7 +146,10 @@ function buildToolContent(result) {
     if (attached >= MAX_INLINE_IMAGES) break;
     const filePath = file && typeof file.path === "string" ? file.path : "";
     if (!filePath) continue;
-    const mime = String(file.mime || mimeForFile(filePath)).toLowerCase();
+    const declaredMime = String(file.mime || "").toLowerCase();
+    const mime = declaredMime.startsWith("image/")
+      ? declaredMime
+      : mimeForFile(filePath).toLowerCase();
     if (!mime.startsWith("image/")) continue;
     try {
       const st = fs.statSync(filePath);
