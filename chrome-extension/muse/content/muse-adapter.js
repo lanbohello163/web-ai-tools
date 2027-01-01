@@ -128,15 +128,23 @@
   }
 
   function queryFirstVisible(selectors, root = document) {
+    // Muse's newer UI can host its composer inside an open shadow root, so
+    // document-level lookups use the deep-scope helper (which also handles
+    // the ordinary light DOM). Scoped lookups (e.g. a known container) stay
+    // within that root.
+    const scoped = root === document || root === document.body || root === document.documentElement;
+    const scopes = scoped ? collectDeepRoots(root) : [root];
     for (const sel of selectors) {
-      let list;
-      try {
-        list = root.querySelectorAll(sel);
-      } catch {
-        continue;
-      }
-      for (const el of list) {
-        if (isVisible(el)) return el;
+      for (const scope of scopes) {
+        let list;
+        try {
+          list = scope.querySelectorAll(sel);
+        } catch {
+          continue;
+        }
+        for (const el of list) {
+          if (isVisible(el)) return el;
+        }
       }
     }
     return null;
@@ -1796,12 +1804,25 @@
     if (!contextText) {
       return { ok: false, session_id: currentSessionId || "", error: "Empty context text" };
     }
-    const composer = await waitForComposer(4000);
+    const composer = await waitForComposer(12000);
     if (!composer) {
+      let debug = "";
+      try {
+        const roots = collectDeepRoots(document);
+        const textareas = queryAllDeep(document, "textarea");
+        const editables = queryAllDeep(document, "[contenteditable='true']");
+        const visibleTextareas = textareas.filter((el) => isVisible(el)).length;
+        const visibleEditables = editables.filter((el) => isVisible(el)).length;
+        const bodyText = (document.body?.innerText || "").replace(/\s+/g, " ").slice(0, 160);
+        debug =
+          ` [ready=${document.readyState} roots=${roots.length} textareas=${textareas.length}/${visibleTextareas}visible editables=${editables.length}/${visibleEditables}visible title=${JSON.stringify(document.title)} url=${location.href} text=${JSON.stringify(bodyText)}]`;
+      } catch (err) {
+        debug = ` [debug failed: ${String(err?.message || err).slice(0, 120)}]`;
+      }
       return {
         ok: false,
         session_id: currentSessionId || "",
-        error: "Could not find visible Muse message composer",
+        error: "Could not find visible Muse message composer" + debug,
       };
     }
     const existing =
@@ -1825,12 +1846,25 @@
       return { ok: false, session_id: currentSessionId || "", error: "Empty message text" };
     }
 
-    const composer = await waitForComposer(4000);
+    const composer = await waitForComposer(12000);
     if (!composer) {
+      let debug = "";
+      try {
+        const roots = collectDeepRoots(document);
+        const textareas = queryAllDeep(document, "textarea");
+        const editables = queryAllDeep(document, "[contenteditable='true']");
+        const visibleTextareas = textareas.filter((el) => isVisible(el)).length;
+        const visibleEditables = editables.filter((el) => isVisible(el)).length;
+        const bodyText = (document.body?.innerText || "").replace(/\s+/g, " ").slice(0, 160);
+        debug =
+          ` [ready=${document.readyState} roots=${roots.length} textareas=${textareas.length}/${visibleTextareas}visible editables=${editables.length}/${visibleEditables}visible title=${JSON.stringify(document.title)} url=${location.href} text=${JSON.stringify(bodyText)}]`;
+      } catch (err) {
+        debug = ` [debug failed: ${String(err?.message || err).slice(0, 120)}]`;
+      }
       return {
         ok: false,
         session_id: currentSessionId || "",
-        error: "Could not find visible Muse message composer",
+        error: "Could not find visible Muse message composer" + debug,
       };
     }
 

@@ -1,5 +1,6 @@
 import http from "node:http";
 import crypto from "node:crypto";
+import { launchChromeForUrl } from "../browser-launch.mjs";
 
 export const BRIDGE_HOST = "127.0.0.1";
 export const BRIDGE_PORT = Number(process.env.MUSE_WEB_TOOL_PORT || 17899);
@@ -11,6 +12,10 @@ const MAX_RECENT_COMPLETIONS = 100;
 const WAIT_SEC_DEFAULT = 90;
 const WAIT_SEC_MAX = 600;
 const EMPTY_COMPLETION_GRACE_MS = 8000;
+const BROWSER_SITE_URL = "https://muse.ai/";
+const BROWSER_EXTENSION_NAME = "Muse";
+const EXTENSION_LAUNCH_WAIT_MS = 30000;
+const BROWSER_LAUNCH_COOLDOWN_MS = 45000;
 
 function hasCompletionContent(ev) {
   const msg = typeof ev?.message === "string" ? ev.message.trim() : "";
@@ -276,6 +281,8 @@ class BridgeLeader {
         browser: msg.browser || "",
         version: msg.version || 0,
         extensionId: msg.extension_id || "",
+        extensionVersion: msg.extension_version || "",
+        capabilities: msg.capabilities || {},
         connectedAt: Date.now(),
       };
       ws.sendJson({
@@ -510,12 +517,44 @@ class BridgeLeader {
   }
 
   async waitForExtension(timeoutMs = 8000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    if (this.extension && this.extension.isOpen()) return;
+    const startedAt = Date.now();
+    // An extension that is already reconnecting may connect in a moment.
+    const graceUntil = startedAt + Math.min(1500, timeoutMs);
+    while (Date.now() < graceUntil) {
       if (this.extension && this.extension.isOpen()) return;
       await sleep(100);
     }
-    throw new Error("Muse 浏览器扩展尚未连接本机桥接（127.0.0.1:17899）。请确认：1) Chrome 已加载插件目录下的 chrome-extension（并启用）；2) 已打开或刷新 muse.ai 标签页；3) 当前助手会话已启用 Muse Web Tool 插件。");
+    // No extension yet: ask Chrome to open the site, which either starts Chrome
+    // or opens a tab in the running Chrome and wakes the extension's service worker.
+    let launch = null;
+    if (Date.now() - (this.lastBrowserLaunchAt || 0) >= BROWSER_LAUNCH_COOLDOWN_MS) {
+      this.lastBrowserLaunchAt = Date.now();
+      try {
+        launch = await launchChromeForUrl(BROWSER_SITE_URL);
+      } catch (err) {
+        launch = { ok: false, error: String(err?.message || err) };
+      }
+    }
+    const waitUntil =
+      Date.now() + Math.max(timeoutMs - (Date.now() - startedAt), launch?.ok ? EXTENSION_LAUNCH_WAIT_MS : 0);
+    while (Date.now() < waitUntil) {
+      if (this.extension && this.extension.isOpen()) return;
+      await sleep(120);
+    }
+    if (launch?.ok) {
+      throw new Error(
+        `${BROWSER_EXTENSION_NAME} 浏览器扩展尚未连接本机桥接（127.0.0.1:${BRIDGE_PORT}）。已自动打开 Chrome 并访问 ${BROWSER_SITE_URL}，但仍未等到扩展：请在 chrome://extensions 确认对应的 Web AI Tools 扩展已加载并启用，再点扩展图标查看桥接状态（必要时点 Reconnect）。`,
+      );
+    }
+    if (launch && !launch.ok) {
+      throw new Error(
+        `${BROWSER_EXTENSION_NAME} 浏览器扩展尚未连接本机桥接（127.0.0.1:${BRIDGE_PORT}），自动打开 Chrome 失败：${launch.error || "unknown error"}。${launch.hint || ""} 也可以手动打开 Chrome 并访问 ${BROWSER_SITE_URL}，确认扩展已启用。`,
+      );
+    }
+    throw new Error(
+      `${BROWSER_EXTENSION_NAME} 浏览器扩展尚未连接本机桥接（127.0.0.1:${BRIDGE_PORT}）。请确认 Chrome 已加载并启用对应的 Web AI Tools 扩展（chrome://extensions），然后打开或刷新 ${BROWSER_SITE_URL}；再调用一次也可以让助手自动打开浏览器。`,
+    );
   }
 
   sendCommand(action, payload = {}, timeoutMs = 20000) {

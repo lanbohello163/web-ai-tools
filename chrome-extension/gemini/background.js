@@ -85,6 +85,7 @@ async function buildHelloMessage() {
     version: PROTOCOL_VERSION,
     browser: detectBrowserName(),
     extension_id: chrome.runtime.id,
+    extension_version: chrome.runtime.getManifest().version,
     capabilities: {
       send: true,
       start: true,
@@ -94,6 +95,7 @@ async function buildHelloMessage() {
       hud_call: true,
       files: true,
       downloads: true,
+      auto_tabs: true,
     },
   };
 }
@@ -109,6 +111,47 @@ async function readState() {
 
 async function patchState(patch) {
   await chrome.storage.session.set(patch);
+}
+
+const RECENT_SESSION_LINKS_KEY = "recentSessionLinks";
+const MAX_RECENT_SESSION_LINKS = 60;
+
+function isPersistableSessionId(sessionId) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return false;
+  if (sid === "default" || sid === "new" || sid === "chatgpt-home" || sid === "dots-home") return false;
+  if (sid.startsWith("muse-home-") || sid.startsWith("tab-")) return false;
+  return true;
+}
+
+// Keep a small persistent session_id -> URL map so a session whose tab was
+// closed (or after Chrome restarted) can be reopened automatically.
+async function rememberSessionLink(sessionId, url, title = "") {
+  try {
+    if (!isPersistableSessionId(sessionId)) return;
+    if (!/^https?:\/\//i.test(String(url || ""))) return;
+    const stored = await chrome.storage.local.get(RECENT_SESSION_LINKS_KEY);
+    const links = { ...(stored?.[RECENT_SESSION_LINKS_KEY] || {}) };
+    links[String(sessionId)] = { url: String(url), title: String(title || ""), updatedAt: Date.now() };
+    const kept = Object.entries(links)
+      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+      .slice(0, MAX_RECENT_SESSION_LINKS);
+    await chrome.storage.local.set({ [RECENT_SESSION_LINKS_KEY]: Object.fromEntries(kept) });
+  } catch (err) {
+    console.warn("[agent-hud-gemini] rememberSessionLink failed:", err);
+  }
+}
+
+async function lookupSessionLink(sessionId) {
+  try {
+    const sid = String(sessionId || "").trim();
+    if (!sid) return null;
+    const stored = await chrome.storage.local.get(RECENT_SESSION_LINKS_KEY);
+    const entry = stored?.[RECENT_SESSION_LINKS_KEY]?.[sid];
+    return entry && /^https?:\/\//i.test(String(entry.url || "")) ? String(entry.url) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function updateBadge() {
@@ -926,14 +969,21 @@ async function handleDownstreamCommand(cmd) {
       let target = await resolveTargetTab(sessionId, false);
       if (!target) {
         const prefix = await getPreferredAccountPrefix();
-        const targetPath =
-          sessionId && !sessionId.startsWith("tab-") && !sessionId.startsWith("gem-")
-            ? `/app/${encodeURIComponent(sessionId)}`
-            : "/app";
-        const tab = await chrome.tabs.create({
-          url: `https://gemini.google.com${prefix}${targetPath}`,
-          active: true,
-        });
+        const storedUrl = sessionId ? await lookupSessionLink(sessionId) : null;
+        let createUrl = storedUrl || "";
+        if (!createUrl) {
+          if (sessionId && sessionId.startsWith("gem-")) {
+            return reply(false, {
+              error: `Gemini 会话 ${sessionId} 的标签页没有打开，也没有记录过它的链接，无法自动重开。请先在 Chrome 打开这个 Gem 会话后再试。`,
+            });
+          }
+          const targetPath =
+            sessionId && !sessionId.startsWith("tab-")
+              ? `/app/${encodeURIComponent(sessionId)}`
+              : "/app";
+          createUrl = `https://gemini.google.com${prefix}${targetPath}`;
+        }
+        const tab = await chrome.tabs.create({ url: createUrl, active: true });
         const loaded = await waitForTabComplete(tab.id, 15000);
         if (!loaded) {
           return reply(false, { error: "Timed out opening Gemini tab" });
@@ -964,6 +1014,10 @@ async function handleDownstreamCommand(cmd) {
         }
       }
 
+      if (target.tab.status && target.tab.status !== "complete") {
+        await waitForTabComplete(target.tab.id, 20000);
+        await delay(400);
+      }
       const res = await sendTabMessageSafe(target.tab.id, {
         type: "cmd:send_message",
         text,
@@ -977,6 +1031,16 @@ async function handleDownstreamCommand(cmd) {
         });
       }
       const resolvedSid = res.session_id || target.info?.sessionId || sessionId || undefined;
+      if (resolvedSid) {
+        let currentUrl = target.info?.url || target.tab.url || "";
+        try {
+          const live = await chrome.tabs.get(target.tab.id);
+          if (live?.url) currentUrl = live.url;
+        } catch {
+          // Keep the URL we already have.
+        }
+        await rememberSessionLink(resolvedSid, currentUrl, target.info?.title || res.title);
+      }
       return reply(true, {
         session_id: resolvedSid,
       });
@@ -1005,6 +1069,9 @@ async function upsertTabState(tabId, info) {
   };
   await patchState({ tabs: nextTabs });
   await updateBadge();
+  if (info.sessionId && (!info.pageType || info.pageType === "chat")) {
+    await rememberSessionLink(info.sessionId, info.url, info.title);
+  }
 }
 
 async function removeTabState(tabId, emitEnded = true) {
@@ -1057,6 +1124,9 @@ async function refreshAllGeminiTabs() {
         accountPrefix: res.accountPrefix || "",
         updatedAt: Date.now(),
       };
+      if (res.pageType !== "usage") {
+        await rememberSessionLink(res.sessionId, res.url || tab.url, res.title || tab.title || "Gemini");
+      }
     }
   }
 
@@ -1108,6 +1178,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (typeof tabId === "number") {
           await upsertTabState(tabId, message.state || {});
         }
+        // A page load/state sync also wakes the service worker; make sure the
+        // bridge connection is (re)established without waiting for an alarm.
+        void ensureNativeConnected();
         sendResponse({ ok: true });
         return;
       }

@@ -55,7 +55,15 @@
     <li>在 Mira 的插件/MCP 列表中确认 <code>muse-web</code>、<code>gemini-web</code>、<code>chatgpt-web</code> 至少打开了你要用的那个。</li>
     <li>直接在对话里点名，例如：“<strong>用 Gemini 查一下……，给我结论和来源。</strong>” 助手会自动调用对应的 <code>*_ask</code> 工具。</li>
   </ol>
-  <div class="note">Chrome 需要保持运行，并已登录对应网站；该平台至少有一个标签页。用 ChatGPT Dot 时请先打开 Dot 会话页面。首次使用前，按下方「安装 Chrome 扩展」装上要用的扩展。</div>
+  <div class="note"><strong>不用手动提前开三个网站的标签页。</strong>Chrome 需要已登录对应网站；如果 Chrome 没打开，调用工具时本地桥接会自动启动 Chrome 并打开对应网站；没有对应标签页时扩展会自动新建，之前用过的旧会话（含 Dot / Gem）会按记录的链接自动重开。首次使用前，按下方「安装 Chrome 扩展」装上要用的扩展。</div>
+
+  <h2>浏览器与标签页（自动处理）</h2>
+  <ul>
+    <li><strong>Chrome 没打开时</strong>：本地桥接会尝试启动系统安装的 Google Chrome 并打开对应网站；扩展连上后即可使用。如果拉起了不对的浏览器/配置，可用环境变量 <code>WEB_AI_TOOLS_CHROME_PATH</code> 指定 <code>chrome.exe</code> 的完整路径，或用 <code>WEB_AI_TOOLS_CHROME_ARGS</code>（Windows / Linux，空格分隔）传入额外启动参数（例如另一个 Chrome 配置 <code>--user-data-dir=...</code>）。</li>
+    <li><strong>没有标签页时</strong>：扩展会自动新建对应网站标签页并发送；关闭过的旧会话会按本机记录的链接自动重开（ChatGPT（含 Dot）、Gemini（含 Gem）以及带 <code>/chat/&lt;id&gt;</code> 这类地址的 Muse 会话，前提是这台电脑上用过并留下了记录）。Muse 的 <code>muse-home-…</code> 首页会话与标签页绑定、地址不变，无法按 URL 精确重开，会在当前/新标签页里继续。从没在本机打开过的特殊会话链接仍需手动打开一次。</li>
+    <li><strong>Chrome 已在运行但扩展没连接</strong>：请到 <code>chrome://extensions</code> 确认扩展已加载并启用，再点扩展图标查看桥接状态；自动启动浏览器无法替代这一步。</li>
+    <li>浏览器和扩展至少要安装并登录一次；网页仍必须真实打开——扩展不能把网站嵌进弹窗，也不能脱离 Chrome 运行。</li>
+  </ul>
 
   <h2>可用的工具</h2>
   <table>
@@ -88,7 +96,7 @@
 
   <h2>生成图片与文件</h2>
   <p>Muse 生成图片或文件后，<code>muse_ask</code> / <code>muse_reply</code> 会把生成结果下载到 Chrome 下载目录的 <code>agent-hud/muse-web-tool/&lt;session&gt;/</code> 下，并返回本地绝对路径；图片还会作为图片内容块直接返回给调用方。助手应当把图片或文件原样转发给你，不需要再打开网页手工下载。</p>
-  <p class="small">该修复需要 Muse 扩展 0.0.3、Gemini / ChatGPT 扩展 0.0.2 及以上：重新下载对应扩展 ZIP 覆盖解压目录，在 <code>chrome://extensions</code> 点刷新，然后新开一个助手会话让 MCP 服务加载新版本。</p>
+  <p class="small">自动打开浏览器、自动新建/重开标签页需要 Muse 扩展 0.0.4、Gemini / ChatGPT 扩展 0.0.3 及以上（配合本版插件 0.2.9）：重新下载对应扩展 ZIP 覆盖解压目录，在 <code>chrome://extensions</code> 点刷新，然后新开一个助手会话让 MCP 服务加载新版本。</p>
 
   <h2>回复慢 / pending</h2>
   <p>如果回复在等待时间内还没生成完，<code>*_ask</code> 会返回 <strong>pending</strong> 和 <code>session_id</code>。这是正常情况：</p>
@@ -102,7 +110,7 @@
   <h2>ChatGPT Dot</h2>
   <ul>
     <li>Dot 共用 <strong>ChatGPT Web Tool</strong> 插件，不需要额外插件。</li>
-    <li>先打开 Dot 会话页面（地址形如 <code>chatgpt.com/dots/&lt;id&gt;</code>），然后说“用当前这个 ChatGPT Dot 会话问……”。</li>
+    <li>第一次用某个 Dot 会话时先打开它的页面（地址形如 <code>chatgpt.com/dots/&lt;id&gt;</code>），或从 <code>chatgpt_sessions</code> 拿到 <code>session_id</code>；之后扩展会按记录的链接自动重开。</li>
     <li>用 <code>chatgpt_sessions</code> 可以找到 URL 含 <code>/dots/</code> 的 <code>session_id</code>。</li>
     <li><strong>不要用 <code>new_chat=true</code> 来进 Dot</strong>：那会新建普通 ChatGPT 对话。</li>
   </ul>
@@ -134,7 +142,7 @@
     <li>下载需要的扩展 ZIP，解压到一个固定目录。</li>
     <li>打开 Chrome 的 <code>chrome://extensions</code>，打开右上角「开发者模式」。</li>
     <li>点「加载已解压的扩展程序」，选择解压后的目录（该目录里应直接看到 <code>manifest.json</code>）。</li>
-    <li>确认扩展启用，并打开或刷新对应的网站标签页（如 <code>gemini.google.com</code>、<code>chatgpt.com</code>、<code>muse.ai</code>）。</li>
+    <li>确认扩展启用。Chrome 需要已登录对应网站；之后调用工具时会自动打开 Chrome（如果没运行）并自动新建/重开对应网站标签页，不用手动提前打开。</li>
     <li>新开一个助手会话，调用对应的 <code>*_status</code> 检查连接。</li>
   </ol>
   <div id="status" class="status"></div>
@@ -145,7 +153,7 @@
     <thead><tr><th>现象</th><th>处理</th></tr></thead>
     <tbody>
       <tr><td>助手说没有对应工具</td><td>确认插件已启用并<strong>新开一个助手会话</strong>；旧会话可能是在安装前启动的。</td></tr>
-      <tr><td>工具报“扩展尚未连接”</td><td>打开或刷新对应网站标签页；点 Chrome 里对应扩展图标，看弹窗是否显示 Connected，必要时点 Reconnect / Test Connection。</td></tr>
+      <tr><td>工具报“扩展尚未连接”</td><td>本地桥接会尝试自动打开 Chrome（未运行时）或打开对应网站标签页；仍连不上时，请到 <code>chrome://extensions</code> 确认扩展已启用，并点 Chrome 里对应扩展图标查看状态（必要时点 Reconnect / Test Connection）。如果 Chrome 已在运行但扩展被禁用，自动启动浏览器不会生效，需要你手动启用扩展。</td></tr>
       <tr><td>一直停在等待中</td><td>让助手用 <code>*_reply</code> 按返回的 <code>session_id</code> 继续等，不要重发；确认标签页未关闭、登录未过期。</td></tr>
       <tr><td>验证码 / 登录失效 / 限流</td><td>在 Chrome 里手动完成登录或验证后重试。</td></tr>
       <tr><td>Muse 发消息后没自动回复</td><td>Muse 发送时会自动激活目标标签页；若仍等待，用 <code>muse_reply</code> 取回。扩展更新后请按上方方法刷新。</td></tr>
@@ -158,6 +166,7 @@
     <li>依赖浏览器登录态和网页界面；网站改版、登录失效、验证码、限流、后台标签页冻结都可能让回复变慢或失败。</li>
     <li>回复会消耗对应网站账号自己的额度，遵守各网站规则。不要把不愿交给该网站处理的敏感内容发给它。</li>
     <li>三个桥接只监听本机 <code>127.0.0.1</code>，端口分别是 17899、17900、17901。</li>
+    <li>自动打开浏览器只会在本机启动已安装的 Chrome；不会下载浏览器、绕过登录或绕过扩展启用状态。</li>
   </ul>
 </div>
 <script>

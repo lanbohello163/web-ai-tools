@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT Web Tool Bridge",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Let the ChatGPT Web Tool Mira plugin ask ChatGPT and ChatGPT Dot through your logged-in Chrome tab. Connects to a local WebSocket bridge (127.0.0.1:17901).",
   "permissions": [
     "tabs",

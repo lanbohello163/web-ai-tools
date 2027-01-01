@@ -16,6 +16,7 @@ const CAPABILITIES = {
   hud_call: true,
   files: true,
   downloads: true,
+  auto_tabs: true,
 };
 
 const DEFAULT_STORAGE = {
@@ -87,6 +88,7 @@ async function buildHelloPayload() {
     version: PROTOCOL_VERSION,
     browser: detectBrowserName(),
     extension_id: chrome.runtime.id,
+    extension_version: chrome.runtime.getManifest().version,
     capabilities: CAPABILITIES,
   };
 }
@@ -98,6 +100,47 @@ async function getState() {
 
 async function patchState(patch) {
   await chrome.storage.session.set(patch);
+}
+
+const RECENT_SESSION_LINKS_KEY = "recentSessionLinks";
+const MAX_RECENT_SESSION_LINKS = 60;
+
+function isPersistableSessionId(sessionId) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return false;
+  if (sid === "default" || sid === "new" || sid === "chatgpt-home" || sid === "dots-home") return false;
+  if (sid.startsWith("muse-home-") || sid.startsWith("tab-")) return false;
+  return true;
+}
+
+// Keep a small persistent session_id -> URL map so a session whose tab was
+// closed (or after Chrome restarted) can be reopened automatically.
+async function rememberSessionLink(sessionId, url, title = "") {
+  try {
+    if (!isPersistableSessionId(sessionId)) return;
+    if (!/^https?:\/\//i.test(String(url || ""))) return;
+    const stored = await chrome.storage.local.get(RECENT_SESSION_LINKS_KEY);
+    const links = { ...(stored?.[RECENT_SESSION_LINKS_KEY] || {}) };
+    links[String(sessionId)] = { url: String(url), title: String(title || ""), updatedAt: Date.now() };
+    const kept = Object.entries(links)
+      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+      .slice(0, MAX_RECENT_SESSION_LINKS);
+    await chrome.storage.local.set({ [RECENT_SESSION_LINKS_KEY]: Object.fromEntries(kept) });
+  } catch (err) {
+    console.warn("[chatgpt-bridge] rememberSessionLink failed:", err);
+  }
+}
+
+async function lookupSessionLink(sessionId) {
+  try {
+    const sid = String(sessionId || "").trim();
+    if (!sid) return null;
+    const stored = await chrome.storage.local.get(RECENT_SESSION_LINKS_KEY);
+    const entry = stored?.[RECENT_SESSION_LINKS_KEY]?.[sid];
+    return entry && /^https?:\/\//i.test(String(entry.url || "")) ? String(entry.url) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function updateBadge(nativeState, hudConnected, hudEnabled) {
@@ -450,6 +493,7 @@ async function waitForTabComplete(tabId, timeoutMs = 10000) {
       done = true;
       clearTimeout(timer);
       chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
       resolve(ok);
     };
 
@@ -458,9 +502,27 @@ async function waitForTabComplete(tabId, timeoutMs = 10000) {
         finish(true);
       }
     };
+    const onRemoved = (removedId) => {
+      if (removedId === tabId) {
+        finish(false);
+      }
+    };
 
     const timer = setTimeout(() => finish(false), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    // A cached page can finish before the listener is attached; check the
+    // current state once so a fast load never waits for the full timeout.
+    void (async () => {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        if (tab?.status === "complete") {
+          finish(true);
+        }
+      } catch {
+        finish(false);
+      }
+    })();
   });
 }
 
@@ -549,6 +611,29 @@ async function focusTab(tab) {
   return { ok: true };
 }
 
+function buildChatGptSessionUrl(sessionId) {
+  const sid = String(sessionId || "");
+  if (!sid || sid === "new" || sid === "chatgpt-home") return "https://chatgpt.com/";
+  if (sid === "dots-home") return "https://chatgpt.com/dots";
+  if (sid.includes("~")) return `https://chatgpt.com/dots/${encodeURIComponent(sid)}`;
+  if (sid.startsWith("gpt-")) return `https://chatgpt.com/g/${encodeURIComponent(sid.slice(4))}`;
+  return `https://chatgpt.com/c/${encodeURIComponent(sid)}`;
+}
+
+// Open (or reopen) a ChatGPT tab for the requested session without requiring the
+// user to keep ChatGPT tabs open. Prefers the exact URL remembered for the
+// session (this also covers Dot and Gem chats) and falls back to the route.
+async function openChatGptTabForSession(sessionId) {
+  const storedUrl = sessionId ? await lookupSessionLink(sessionId) : null;
+  const url = storedUrl || buildChatGptSessionUrl(sessionId);
+  const tab = await chrome.tabs.create({ url, active: true });
+  if (tab && tab.id !== undefined) {
+    await waitForTabComplete(tab.id, 15000);
+    await sleep(500);
+  }
+  return tab;
+}
+
 async function dispatchCommandToTab(cmd) {
   const action = cmd?.action;
   const cmdId = cmd?.id || `cmd_${Date.now()}`;
@@ -591,6 +676,9 @@ async function dispatchCommandToTab(cmd) {
         await waitForTabComplete(tab.id, 10000);
         await sleep(500);
       }
+    } else if (tab.status && tab.status !== "complete") {
+      await waitForTabComplete(tab.id, 15000);
+      await sleep(400);
     }
 
     if (tab.windowId !== undefined) {
@@ -628,12 +716,8 @@ async function dispatchCommandToTab(cmd) {
   }
 
   let targetTab = await findTargetTab(cmd?.session_id);
-  if (!targetTab && action === "send_message" && (cmd?.session_id === "new" || cmd?.session_id === "chatgpt-home")) {
-    targetTab = await chrome.tabs.create({ url: "https://chatgpt.com/", active: true });
-    if (targetTab && targetTab.id !== undefined) {
-      await waitForTabComplete(targetTab.id, 10000);
-      await sleep(500);
-    }
+  if (!targetTab && action === "send_message") {
+    targetTab = await openChatGptTabForSession(cmd?.session_id);
   }
   if (!targetTab || targetTab.id === undefined) {
     return {
@@ -643,6 +727,10 @@ async function dispatchCommandToTab(cmd) {
       session_id: cmd?.session_id || "",
       error: "No matching ChatGPT tab is open",
     };
+  }
+  if (targetTab.status && targetTab.status !== "complete") {
+    await waitForTabComplete(targetTab.id, 15000);
+    await sleep(400);
   }
 
   if (action === "focus") {
@@ -669,6 +757,16 @@ async function dispatchCommandToTab(cmd) {
         type: "chatgpt.command",
         command: { ...cmd, _navigated: true },
       });
+    }
+    if (res?.ok) {
+      let currentUrl = targetTab.url || "";
+      try {
+        const live = await chrome.tabs.get(targetTab.id);
+        if (live?.url) currentUrl = live.url;
+      } catch {
+        // Keep the URL we already have.
+      }
+      await rememberSessionLink(res?.session_id || cmd?.session_id || "", currentUrl, targetTab.title || res?.title);
     }
     const files =
       Array.isArray(res?.media) && res.media.length > 0
@@ -827,6 +925,10 @@ async function recordAndForwardEvent(tabId, event, meta = {}) {
     sessions,
     eventCount: sent ? (state.eventCount || 0) + 1 : state.eventCount || 0,
   });
+  const updated = sessions[tabKey];
+  if (updated && updated.sessionId) {
+    await rememberSessionLink(updated.sessionId, updated.url, updated.title);
+  }
 }
 
 async function callHud(method, args = {}) {
@@ -1010,7 +1112,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           updatedAt: Date.now(),
         };
         await patchState({ sessions });
+        await rememberSessionLink(message.sessionId, message.url || sender.tab?.url, message.title || sender.tab?.title || AGENT_NAME);
       }
+      // A page load/state sync also wakes the service worker; make sure the
+      // bridge connection is (re)established without waiting for an alarm.
+      void ensureNativeConnected();
       sendResponse({ ok: true });
       return;
     }

@@ -27,6 +27,7 @@ const CAPABILITIES = {
   hud_call: true,
   files: true,
   downloads: true,
+  auto_tabs: true,
 };
 
 const HUD_CALL_TIMEOUT_MS = 20000;
@@ -179,6 +180,7 @@ async function buildHelloPayload() {
     version: PROTOCOL_VERSION,
     browser: detectBrowserName(),
     extension_id: chrome.runtime.id,
+    extension_version: chrome.runtime.getManifest().version,
     capabilities: CAPABILITIES,
   };
 }
@@ -261,6 +263,9 @@ async function upsertSession(tabId, info) {
     updatedAt: Date.now(),
   };
   await writeSessionStorage({ [STORAGE_KEYS.SESSIONS]: sessions });
+  if (info && info.sessionId) {
+    await rememberSessionLink(info.sessionId, info.url || sessions[key].url, info.title || sessions[key].title);
+  }
   return sessions[key];
 }
 
@@ -273,6 +278,47 @@ async function removeSession(tabId) {
     await writeSessionStorage({ [STORAGE_KEYS.SESSIONS]: sessions });
   }
   return removed;
+}
+
+const RECENT_SESSION_LINKS_KEY = "recentSessionLinks";
+const MAX_RECENT_SESSION_LINKS = 60;
+
+function isPersistableSessionId(sessionId) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return false;
+  if (sid === "default" || sid === "new" || sid === "chatgpt-home" || sid === "dots-home") return false;
+  if (sid.startsWith("muse-home-") || sid.startsWith("tab-")) return false;
+  return true;
+}
+
+// Keep a small persistent session_id -> URL map so a session whose tab was
+// closed (or after Chrome restarted) can be reopened automatically.
+async function rememberSessionLink(sessionId, url, title = "") {
+  try {
+    if (!isPersistableSessionId(sessionId)) return;
+    if (!/^https?:\/\//i.test(String(url || ""))) return;
+    const stored = await chrome.storage.local.get(RECENT_SESSION_LINKS_KEY);
+    const links = { ...(stored?.[RECENT_SESSION_LINKS_KEY] || {}) };
+    links[String(sessionId)] = { url: String(url), title: String(title || ""), updatedAt: Date.now() };
+    const kept = Object.entries(links)
+      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+      .slice(0, MAX_RECENT_SESSION_LINKS);
+    await chrome.storage.local.set({ [RECENT_SESSION_LINKS_KEY]: Object.fromEntries(kept) });
+  } catch (err) {
+    console.warn("[agent-hud-muse] rememberSessionLink failed:", err);
+  }
+}
+
+async function lookupSessionLink(sessionId) {
+  try {
+    const sid = String(sessionId || "").trim();
+    if (!sid) return null;
+    const stored = await chrome.storage.local.get(RECENT_SESSION_LINKS_KEY);
+    const entry = stored?.[RECENT_SESSION_LINKS_KEY]?.[sid];
+    return entry && /^https?:\/\//i.test(String(entry.url || "")) ? String(entry.url) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function scheduleReconnect(delayMinutes = 0.25) {
@@ -628,6 +674,10 @@ async function dispatchAcrossMuseTabs(sessionId, payload, activate = false) {
         // ignore tab activation failure; sending can still work
       }
     }
+    if (tab.status && tab.status !== "complete") {
+      await waitForTabComplete(tab.id, 15000);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
     const resp = await sendTabCommand(tab.id, payload);
     lastResult = { tab, resp };
     if (resp?.ok) {
@@ -682,6 +732,33 @@ async function sendTabCommand(tabId, payload) {
       ok: false,
       error: `Failed to reach Muse tab ${tabId}: ${msg}`,
     };
+  }
+}
+
+async function findOpenMuseTabForSession(sessionId) {
+  const tabs = await findMuseTabs();
+  if (tabs.length === 0) return null;
+  const sessions = await getSessionsMap();
+  const rawId = sessionId.startsWith("muse-") ? sessionId.slice(5) : sessionId;
+  for (const tab of tabs) {
+    const rec = sessions[String(tab.id)];
+    if (rec && rec.sessionId === sessionId) return tab;
+    const url = String(tab.url || "");
+    if (url.includes(sessionId) || (rawId && rawId.length >= 4 && url.includes(rawId))) return tab;
+  }
+  return null;
+}
+
+async function openMuseTabForUrl(url) {
+  try {
+    const tab = await chrome.tabs.create({ url: url || MUSE_ORIGIN, active: true });
+    if (!tab || tab.id === undefined) return null;
+    await waitForTabComplete(tab.id, 20000);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return tab;
+  } catch (err) {
+    console.warn("[agent-hud-muse] openMuseTabForUrl failed:", err);
+    return null;
   }
 }
 
@@ -907,14 +984,70 @@ async function executeDownstreamCommand(cmd) {
       action === "interrupt" ||
       action === "sync_quota"
     ) {
-      const { tab, resp } = await dispatchAcrossMuseTabs(cmd.session_id, {
+      const payload = {
         type: "muse_command",
         action,
         session_id: cmd.session_id || "",
         text: cmd.text || "",
         title: cmd.title || "",
         attachments: Array.isArray(cmd.attachments) ? cmd.attachments : [],
-      }, action === "send_message");
+      };
+      const requestedSid =
+        action === "send_message" && cmd.session_id && cmd.session_id !== "default" && cmd.session_id !== "new"
+          ? String(cmd.session_id)
+          : "";
+      let directTab = null;
+      if (action === "send_message") {
+        const openTabs = await findMuseTabs();
+        if (openTabs.length === 0) {
+          const storedUrl = requestedSid ? await lookupSessionLink(requestedSid) : null;
+          if (requestedSid && !storedUrl) {
+            return {
+              type: "command_result",
+              id,
+              ok: false,
+              session_id: requestedSid,
+              error: `Muse 会话 ${requestedSid} 的标签页没有打开，也没有记录过它的链接，无法自动重开。请先在 Chrome 打开这个会话，或改用 new_chat:true 新建对话。`,
+            };
+          }
+          directTab = await openMuseTabForUrl(storedUrl || MUSE_ORIGIN);
+          if (!directTab) {
+            return {
+              type: "command_result",
+              id,
+              ok: false,
+              session_id: requestedSid,
+              error: "Timed out opening Muse tab",
+            };
+          }
+        } else if (requestedSid) {
+          const openMatch = await findOpenMuseTabForSession(requestedSid);
+          if (!openMatch) {
+            const storedUrl = await lookupSessionLink(requestedSid);
+            if (storedUrl) {
+              directTab = await openMuseTabForUrl(storedUrl);
+              if (!directTab) {
+                return {
+                  type: "command_result",
+                  id,
+                  ok: false,
+                  session_id: requestedSid,
+                  error: "Timed out opening Muse tab",
+                };
+              }
+            }
+          }
+        }
+      }
+
+      let tab = null;
+      let resp = null;
+      if (directTab) {
+        tab = directTab;
+        resp = await sendTabCommand(tab.id, payload);
+      } else {
+        ({ tab, resp } = await dispatchAcrossMuseTabs(cmd.session_id, payload, action === "send_message"));
+      }
 
       if (!tab) {
         return {
@@ -924,6 +1057,14 @@ async function executeDownstreamCommand(cmd) {
           session_id: cmd.session_id || "",
           error: "No open Meta Muse tab found",
         };
+      }
+
+      if (action === "send_message" && resp?.ok) {
+        await upsertSession(tab.id, {
+          sessionId: resp.session_id || cmd.session_id || "",
+          title: resp.title || tab.title || "Muse",
+          url: resp.url || tab.url || MUSE_ORIGIN,
+        });
       }
 
       if (action === "sync_quota" && resp.ok && resp.quota) {
@@ -1049,6 +1190,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             state: message.state || "idle",
           });
         }
+        // A page load/state sync also wakes the service worker; make sure the
+        // bridge connection is (re)established without waiting for an alarm.
+        void ensureNativeConnection(false);
         sendResponse({ ok: true });
         return;
       }

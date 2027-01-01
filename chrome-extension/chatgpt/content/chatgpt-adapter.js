@@ -69,6 +69,7 @@
   let evalScheduled = false;
   let streamingPollTimer = null;
   let awaitingTurnStartUntil = 0;
+let sessionBootstrapUntil = 0;
   let observer = null;
   const discoveredSidebarSessions = new Set();
   const downloadedMediaKeys = new Set();
@@ -1305,6 +1306,7 @@
       currentTurnId = null;
       turnCounter = 0;
       isStreaming = detectStreaming();
+      sessionBootstrapUntil = Date.now() + 5000;
       snapshotExistingMessages();
       await emitEvent({
         type: "session.created",
@@ -1440,13 +1442,20 @@
         void finishChatGptTurn({ turnId: completedTurnId, sessionId: currentSessionId, baselineAssistantKey: baselineKey, baselineAssistantText: baselineText });
       }
     } else if (!streamingNow && !isStreaming && newestAssistant && newestAssistant.key !== lastAssistantMessageKey) {
-      // Proactive update pushed without a preceding user turn (common in ChatGPT Dot).
-      const baselineKey = lastAssistantMessageKey;
-      lastAssistantMessageKey = newestAssistant.key;
-      turnCounter += 1;
-      const proactiveTurnId = `turn_${Date.now()}_${turnCounter}`;
-      downloadedMediaKeys.add(newestAssistant.key);
-      void finishChatGptTurn({ turnId: proactiveTurnId, sessionId: currentSessionId, baselineAssistantKey: baselineKey, baselineAssistantText: "" });
+      if (Date.now() < sessionBootstrapUntil) {
+        // The page just navigated to an existing conversation and its old
+        // messages are still rendering. Absorb them into the baseline instead
+        // of reporting an old assistant message as a new proactive update.
+        lastAssistantMessageKey = newestAssistant.key;
+      } else {
+        // Proactive update pushed without a preceding user turn (common in ChatGPT Dot).
+        const baselineKey = lastAssistantMessageKey;
+        lastAssistantMessageKey = newestAssistant.key;
+        turnCounter += 1;
+        const proactiveTurnId = `turn_${Date.now()}_${turnCounter}`;
+        downloadedMediaKeys.add(newestAssistant.key);
+        void finishChatGptTurn({ turnId: proactiveTurnId, sessionId: currentSessionId, baselineAssistantKey: baselineKey, baselineAssistantText: "" });
+      }
     } else if (isStreaming || Date.now() < awaitingTurnStartUntil) {
       ensureStreamingPoll();
     }
@@ -1549,7 +1558,7 @@
     if (!text || typeof text !== "string") {
       return { ok: false, session_id: currentSessionId || "", error: "Text is required" };
     }
-    const composer = await waitForComposer(4000);
+    const composer = await waitForComposer(12000);
     if (!composer) {
       return {
         ok: false,
@@ -1807,6 +1816,27 @@
     return false;
   }
 
+  // After a navigation (e.g. reopening a closed conversation) the message list
+  // renders asynchronously. Wait until its node count settles so the existing
+  // assistant reply is recorded as the baseline, not mistaken for the answer
+  // to the message we are about to send.
+  async function waitForConversationSettle(maxWaitMs = 6000) {
+    const started = Date.now();
+    let lastCount = getMessageNodes().length;
+    let stableSince = Date.now();
+    while (Date.now() - started < maxWaitMs) {
+      await sleep(150);
+      const count = getMessageNodes().length;
+      if (count !== lastCount) {
+        lastCount = count;
+        stableSince = Date.now();
+      } else if (Date.now() - stableSince >= (lastCount > 0 ? 700 : 500)) {
+        break;
+      }
+    }
+    snapshotExistingMessages();
+  }
+
   async function executeSendMessage(text, options = {}) {
     const attachments = Array.isArray(options.attachments) ? options.attachments : [];
     const hasText = typeof text === "string" && text.length > 0;
@@ -1823,7 +1853,7 @@
 
     await dismissBenignTipDialog();
 
-    const composer = await waitForComposer(4000);
+    const composer = await waitForComposer(12000);
     if (!composer) {
       return {
         ok: false,
@@ -1831,6 +1861,8 @@
         error: "ChatGPT composer not found",
       };
     }
+
+    await waitForConversationSettle();
 
     if (attachments.length > 0) {
       await attachFilesToComposer(attachments, composer);

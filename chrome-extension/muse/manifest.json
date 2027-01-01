@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Muse Web Tool Bridge",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Let the Muse Web Tool Mira plugin ask Meta Muse (muse.ai) through your logged-in Chrome tab. Connects to a local WebSocket bridge (127.0.0.1:17899).",
   "permissions": [
     "tabs",
