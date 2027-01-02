@@ -85,6 +85,10 @@ let sessionBootstrapUntil = 0;
   let chatGptBaselineAt = 0;
   let lastTurnContentSig = "";
   let lastTurnContentSince = 0;
+  // Only turns sent through the MCP bridge may auto-download generated media.
+  let bridgeCapturePending = false;
+  let bridgeCaptureDeadline = 0;
+  let activeTurnCaptured = false;
 
   function isElementVisible(el) {
     if (!el || !el.isConnected) {
@@ -1111,12 +1115,14 @@ let sessionBootstrapUntil = 0;
   }
 
   async function finishChatGptTurn({ turnId, sessionId, baselineAssistantKey = null, baselineAssistantText = "" }) {
+    const captureMedia = activeTurnCaptured;
+    activeTurnCaptured = false;
     const waitStart = Date.now();
     while (Date.now() - waitStart < 30000) {
       const waitNodes = getMessageNodes();
       const waitAssistant = findNewestAssistant(waitNodes);
       if (waitAssistant && waitAssistant.key !== baselineAssistantKey) break;
-      if (chatGptHasNewDocumentMedia()) break;
+      if (captureMedia && chatGptHasNewDocumentMedia()) break;
       await sleep(300);
     }
     await settleChatGptOutput(7000);
@@ -1135,20 +1141,27 @@ let sessionBootstrapUntil = 0;
     let text = rawMessage === "(Generated media)" ? "" : rawMessage;
     if (text && baselineAssistantText && text.trim() === baselineAssistantText.trim()) text = "";
     let media = collected.media || [];
-    try {
-      const extraMedia = await collectChatGptNewDocumentMedia();
-      const known = new Set(media.map((m) => m.url));
-      media = [...media, ...extraMedia.filter((m) => !known.has(m.url))];
-    } catch {
-      // ignore; turn-scoped media is still used
+    if (!captureMedia) media = [];
+    if (captureMedia) {
+      try {
+        const extraMedia = await collectChatGptNewDocumentMedia();
+        const known = new Set(media.map((m) => m.url));
+        media = [...media, ...extraMedia.filter((m) => !known.has(m.url))];
+      } catch {
+        // ignore; turn-scoped media is still used
+      }
     }
-    const message = text || (media.length > 0 ? "(Generated media)" : "");
+    const message = captureMedia ? (text || (media.length > 0 ? "(Generated media)" : "")) : text;
     const base = {
       type: "session.turn.completed",
       session_id: sessionId,
       turn_id: turnId,
     };
-    if (media.length > 0) {
+    if (!captureMedia) {
+      // A turn started directly on chatgpt.com (not through Mira):
+      // report the completed turn but never download page media.
+      await emitEvent({ ...base, ...(message ? { message } : {}), final: true }, []);
+    } else if (media.length > 0) {
       await emitEvent({ ...base, ...(message ? { message } : {}), final: true }, media);
       startChatGptLateWatch({
         sessionId,
@@ -1357,6 +1370,8 @@ let sessionBootstrapUntil = 0;
 
     if (newestUser && newestUser.key !== lastUserMessageKey) {
       lastUserMessageKey = newestUser.key;
+      activeTurnCaptured = bridgeCapturePending && Date.now() <= bridgeCaptureDeadline;
+      bridgeCapturePending = false;
       awaitingTurnStartUntil = 0;
       if (!chatGptBaselineAt || Date.now() - chatGptBaselineAt > 10000) captureChatGptMediaBaseline();
       turnBaselineAssistantKey = lastAssistantMessageKey;
@@ -1378,6 +1393,8 @@ let sessionBootstrapUntil = 0;
     }
 
     if (streamingNow && !isStreaming) {
+      activeTurnCaptured = bridgeCapturePending && Date.now() <= bridgeCaptureDeadline;
+      bridgeCapturePending = false;
       awaitingTurnStartUntil = 0;
       if (!turnStartedAt || Date.now() - turnStartedAt > 180000) {
         turnBaselineAssistantKey = lastAssistantMessageKey;
@@ -1454,6 +1471,8 @@ let sessionBootstrapUntil = 0;
         turnCounter += 1;
         const proactiveTurnId = `turn_${Date.now()}_${turnCounter}`;
         downloadedMediaKeys.add(newestAssistant.key);
+        activeTurnCaptured = bridgeCapturePending && Date.now() <= bridgeCaptureDeadline;
+        bridgeCapturePending = false;
         void finishChatGptTurn({ turnId: proactiveTurnId, sessionId: currentSessionId, baselineAssistantKey: baselineKey, baselineAssistantText: "" });
       }
     } else if (isStreaming || Date.now() < awaitingTurnStartUntil) {
@@ -1874,7 +1893,9 @@ let sessionBootstrapUntil = 0;
 
     stopChatGptLateWatch();
     captureChatGptMediaBaseline();
-
+    bridgeCapturePending = true;
+    bridgeCaptureDeadline = Date.now() + 30000;
+    
     // Wait briefly for ProseMirror/React to enable the Send button.
     let sendBtn = null;
     for (let i = 0; i < 15; i += 1) {

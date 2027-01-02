@@ -485,6 +485,10 @@
     baselineUrls: new Set(),
     baselineAt: 0,
     turnPromptText: "",
+    // Only turns sent through the MCP bridge may auto-download generated media.
+    bridgeCapturePending: false,
+    bridgeCaptureDeadline: 0,
+    activeTurnCaptured: false,
   };
 
   function currentSnapshot() {
@@ -601,6 +605,9 @@
     // Detect turn start: transition into streaming
     if (streaming && !state.streaming) {
       state.streaming = true;
+      state.activeTurnCaptured =
+        state.bridgeCapturePending && Date.now() <= state.bridgeCaptureDeadline;
+      state.bridgeCapturePending = false;
       if (!state.baselineAt || Date.now() - state.baselineAt > 10000) captureGeminiMediaBaseline();
       if (!state.turnPromptText) state.turnPromptText = getLatestUserText() || "";
       state.lastWaitingLabel = null;
@@ -639,6 +646,9 @@
     // Detect fast non-streaming turn (user query increased while not observed streaming)
     if (!streaming && activeSessionId && userTurns.length > state.lastUserTurnCount) {
       state.lastUserTurnCount = userTurns.length;
+      state.activeTurnCaptured =
+        state.bridgeCapturePending && Date.now() <= state.bridgeCaptureDeadline;
+      state.bridgeCapturePending = false;
       const turnId = nextTurnId();
       await emitEvent({
         type: "session.turn.started",
@@ -1175,14 +1185,18 @@
   }
 
   async function finishGeminiTurn({ completedSessionId, turnId, title }) {
+    const captureMedia = state.activeTurnCaptured;
+    state.activeTurnCaptured = false;
     await settleGeminiOutput(7000);
     const lastTurn = geminiLastModelTurn();
     const replyText = lastTurn ? extractCleanModelText(lastTurn, 16000) : "";
     let media = [];
-    try {
-      media = await collectGeminiTurnMedia();
-    } catch {
-      media = [];
+    if (captureMedia) {
+      try {
+        media = await collectGeminiTurnMedia();
+      } catch {
+        media = [];
+      }
     }
     const message = replyText || (media.length > 0 ? "(Generated media)" : "");
     const base = {
@@ -1191,7 +1205,14 @@
       turn_id: turnId,
       title,
     };
-    if (media.length > 0) {
+    if (!captureMedia) {
+      // A turn started directly on gemini.google.com (not through Mira):
+      // report the completed turn but never download page media.
+      await emitEvent(
+        { ...base, ...(message ? { message } : {}), final: true },
+        {},
+      );
+    } else if (media.length > 0) {
       await emitEvent(
         { ...base, ...(message ? { message } : {}), final: true },
         { media },
@@ -1641,6 +1662,8 @@
     stopGeminiLateWatch();
     state.turnPromptText = text || "";
     captureGeminiMediaBaseline();
+    state.bridgeCapturePending = true;
+    state.bridgeCaptureDeadline = Date.now() + 30000;
 
     // Wait briefly (100-500ms) for Gemini's Angular send button to appear/enable
     await delay(120);
