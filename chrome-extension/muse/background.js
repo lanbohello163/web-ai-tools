@@ -844,7 +844,7 @@ async function downloadMediaDescriptors(mediaList, sessionId) {
     if (!/\.[a-zA-Z0-9]{1,6}$/.test(safeName)) {
       safeName = `${safeName}.${inferFileExtension(entry.mime, entry.kind)}`;
     }
-    const relPath = `agent-hud/${AGENT_ID}/${safeSession}/${safeName}`;
+    const relPath = `web-ai-tools/${AGENT_ID}/${safeSession}/${safeName}`;
 
     try {
       const downloadId = await chrome.downloads.download({

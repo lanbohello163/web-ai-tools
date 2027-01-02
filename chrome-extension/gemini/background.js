@@ -594,7 +594,7 @@ async function downloadOneMedia(mediaItem, sessionId, index) {
     const ext = extensionFromMime(mediaItem.mime) || (mediaItem.kind === "video" ? "mp4" : mediaItem.kind === "image" ? "png" : "bin");
     baseName = `${baseName}.${ext}`;
   }
-  const filename = `agent-hud/${AGENT_ID}/${safeSession}/${baseName}`;
+  const filename = `web-ai-tools/${AGENT_ID}/${safeSession}/${baseName}`;
 
   let downloadId;
   try {

@@ -456,7 +456,7 @@ async function downloadMediaItems(sessionId, mediaItems) {
     if (!/\.[a-zA-Z0-9]{1,6}$/.test(safeName)) {
       safeName = `${safeName}${ext}`;
     }
-    const filename = `agent-hud/${AGENT_ID}/${safeSession}/${safeName}`;
+    const filename = `web-ai-tools/${AGENT_ID}/${safeSession}/${safeName}`;
 
     try {
       const downloadId = await chrome.downloads.download({

@@ -26,9 +26,9 @@ lanbohello163/web-ai-tools
 
 三个 Chrome 扩展是独立的，只需要安装你会用到的平台。Mira 插件设置中有 **「使用说明与 Chrome 扩展」** 页面，里面有三个下载按钮和步骤；也可以直接从这里下载：
 
-- [Muse 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.9/muse-extension.zip)
-- [Gemini 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.9/gemini-extension.zip)
-- [ChatGPT 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.9/chatgpt-extension.zip)
+ - [Muse 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.10/muse-extension.zip)
+ - [Gemini 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.10/gemini-extension.zip)
+ - [ChatGPT 扩展 ZIP](https://github.com/lanbohello163/web-ai-tools/releases/download/v0.2.10/chatgpt-extension.zip)
 
 安装步骤：
 
@@ -61,9 +61,9 @@ lanbohello163/web-ai-tools
 
 ## 生成图片与文件
 
-Muse 生成图片或文件后，`muse_ask` / `muse_reply` 会把生成结果下载到 Chrome 下载目录的 `agent-hud/muse-web-tool/<session>/` 下，并返回本地绝对路径；图片还会作为 MCP 图片内容块直接返回给调用方。调用方应当把这些图片或文件原样转发给用户，无需再打开网页手工下载。
+Muse、Gemini、ChatGPT（含 Dot）生成图片或文件后，对应的 `*_ask` / `*_reply` 会把生成结果下载到 Chrome 下载目录的 `web-ai-tools/<agent>/<session>/` 下（Muse 为 `web-ai-tools/muse-web-tool/<session>/`，Gemini 为 `web-ai-tools/custom-gemini/<session>/`，ChatGPT 为 `web-ai-tools/custom-chatgpt/<session>/`），并返回本地绝对路径；图片还会作为 MCP 图片内容块直接返回给调用方。调用方应当把这些图片或文件原样转发给用户，无需再打开网页手工下载。
 
-使用自动打开浏览器、自动新建/重开标签页需要 Muse 扩展 0.0.4 以及 Gemini / ChatGPT 扩展 0.0.3（配合本版插件 0.2.9）：重新下载对应扩展 ZIP 覆盖解压目录，到 `chrome://extensions` 分别点对应扩展的刷新按钮，并新开一个助手会话让 MCP 服务加载新版本。
+本版插件 0.2.10 配合 Muse 扩展 0.0.5、Gemini / ChatGPT 扩展 0.0.4：生成文件改存到 `web-ai-tools/...`，自动打开浏览器、自动新建/重开标签页也使用上述版本。请重新下载对应扩展 ZIP 覆盖解压目录，到 `chrome://extensions` 分别点对应扩展的刷新按钮，并新开一个助手会话让 MCP 服务加载新版本。
 
 ## 传文件
 
