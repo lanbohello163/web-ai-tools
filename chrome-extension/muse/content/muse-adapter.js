@@ -112,6 +112,12 @@
   let activeTurnPromptText = "";
   let lateTurnWatch = null;
   let lateTurnWatchTimer = null;
+  // Media is downloaded only for turns this extension was asked to send via the
+  // MCP bridge. A turn the person started directly on muse.ai must never cause
+  // automatic downloads (previews/live thumbnails in the page are not results).
+  let bridgeCapturePending = false;
+  let bridgeCaptureDeadline = 0;
+  let activeTurnCaptured = false;
 
   // --- DOM Helpers ---
 
@@ -1248,6 +1254,8 @@
         settleTimer = null;
       }
       isGenerating = true;
+      activeTurnCaptured = bridgeCapturePending && Date.now() <= bridgeCaptureDeadline;
+      bridgeCapturePending = false;
       if (!turnMediaBaseline || Date.now() - baselineSetAt > 10000) {
         turnMediaBaseline = snapshotMediaBaseline();
         baselineSetAt = Date.now();
@@ -1310,6 +1318,8 @@
             ) {
               turnCounter += 1;
               activeTurnId = activeTurnId || `turn_${Date.now()}_${turnCounter}`;
+              activeTurnCaptured = bridgeCapturePending && Date.now() <= bridgeCaptureDeadline;
+              bridgeCapturePending = false;
               await finishActiveTurn();
             }
           })();
@@ -1338,6 +1348,8 @@
 
   async function finishActiveTurn() {
     isGenerating = false;
+    const captureMedia = activeTurnCaptured;
+    activeTurnCaptured = false;
     const assistantBefore = lastTurnBeforeSnapshot;
     lastTurnBeforeSnapshot = null;
     stopBackgroundTurnWatch();
@@ -1362,11 +1374,13 @@
       .slice(0, MAX_PREVIEW_CHARS);
 
     let files = [];
-    try {
-      const media = await collectTurnMedia();
-      if (media.length > 0) files = await requestMediaDownload(media);
-    } catch {
-      files = [];
+    if (captureMedia) {
+      try {
+        const media = await collectTurnMedia();
+        if (media.length > 0) files = await requestMediaDownload(media);
+      } catch {
+        files = [];
+      }
     }
 
     const base = {
@@ -1377,7 +1391,18 @@
     };
     const messageText = fullReply || (files.length > 0 ? "(Generated media)" : "");
 
-    if (files.length > 0) {
+    if (!captureMedia) {
+      // A turn started directly on the Muse page (not through the bridge):
+      // report the turn but never download its images/videos.
+      await emitEvent(
+        {
+          ...base,
+          ...(messageText ? { message: messageText } : {}),
+          final: true,
+        },
+        "idle",
+      );
+    } else if (files.length > 0) {
       await emitEvent(
         {
           ...base,
@@ -1880,6 +1905,8 @@
     stopLateTurnWatch();
     turnMediaBaseline = snapshotMediaBaseline();
     baselineSetAt = Date.now();
+    bridgeCapturePending = true;
+    bridgeCaptureDeadline = Date.now() + 30000;
 
     if (messageText) {
       lastPromptText = messageText.slice(0, MAX_PREVIEW_CHARS);
